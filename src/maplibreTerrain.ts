@@ -1,11 +1,15 @@
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Map as MapLibreMap, NavigationControl, type GeoJSONSource } from "maplibre-gl";
+import { Map as MapLibreMap, NavigationControl, setWorkerUrl, type GeoJSONSource } from "maplibre-gl";
+import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import type { TrackPoint } from "./gpx";
 import { getContinuousLongitudes } from "./trackGeometry";
+import { getMapErrorMessage } from "./mapErrorMessage";
 import { terrainSourceOptions } from "./terrainSource";
 
 const terrainSourceId = "route-terrain-dem";
 const routeSourceId = "gpx-route";
+
+setWorkerUrl(maplibreWorkerUrl);
 
 const createRouteFeature = (points: readonly TrackPoint[]) => {
   const longitudes = getContinuousLongitudes(points);
@@ -55,8 +59,9 @@ export const createTerrainMap = (container: HTMLElement, errorMessage: HTMLEleme
     });
     styleLoaded = true;
   });
-  map.on("error", () => {
+  map.on("error", (event) => {
     errorMessage.hidden = false;
+    errorMessage.textContent = getMapErrorMessage(event.error.message);
   });
   map.on("load", () => {
     errorMessage.hidden = true;
