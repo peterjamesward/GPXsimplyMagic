@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { createTrackMeshData } from "../src/trackGeometry";
 import {
-  advanceRideWindClock,
+  canBuildRideTerrainChunk,
   createRideRoadMarkings,
-  createRideWindClock,
   getRideCameraPose,
+  getRideFrameElapsedSeconds,
   getRideTerrainChunkPlan,
   getRideViewportSize,
+  shouldRefreshRideTerrainPlan,
 } from "../src/riderScene";
 
 const geometry = createTrackMeshData([
@@ -16,19 +17,28 @@ const geometry = createTrackMeshData([
 ]);
 
 describe("first-person ride scene", () => {
-  it("freezes stylized wind while paused and resumes without a time jump", () => {
-    let clock = createRideWindClock(0);
-    clock = advanceRideWindClock(clock, 1, false);
-    expect(clock.timeSeconds).toBe(1);
-
-    clock = advanceRideWindClock(clock, 5, true);
-    expect(clock.timeSeconds).toBe(1);
-
-    clock = advanceRideWindClock(clock, 5, false);
-    expect(clock.timeSeconds).toBe(1);
-    clock = advanceRideWindClock(clock, 5.5, false);
-    expect(clock.timeSeconds).toBe(1.5);
+  it("allows terrain chunks to build during active Ride playback", () => {
+    expect(canBuildRideTerrainChunk(false)).toBe(false);
+    expect(canBuildRideTerrainChunk(true)).toBe(true);
   });
+
+  it("replans terrain only after meaningful movement or a turn", () => {
+    const anchor = Object.freeze({
+      position: Object.freeze({ x: 0, z: 0 }),
+      direction: Object.freeze({ x: 0, z: 1 }),
+    });
+    expect(shouldRefreshRideTerrainPlan(null, { x: 0, z: 0 }, { x: 0, z: 1 }, 1)).toBe(true);
+    expect(shouldRefreshRideTerrainPlan(anchor, { x: 10, z: 0 }, { x: 0.05, z: 1 }, 1)).toBe(false);
+    expect(shouldRefreshRideTerrainPlan(anchor, { x: 0, z: 32 }, { x: 0, z: 1 }, 1)).toBe(true);
+    expect(shouldRefreshRideTerrainPlan(anchor, { x: 0, z: 1 }, { x: 0.2, z: 1 }, 1)).toBe(true);
+  });
+
+  it("keeps elapsed ride time after a delayed frame instead of slowing playback", () => {
+    expect(getRideFrameElapsedSeconds(null, 500)).toBe(0);
+    expect(getRideFrameElapsedSeconds(500, 750)).toBe(0.25);
+    expect(getRideFrameElapsedSeconds(750, 700)).toBe(0);
+  });
+
 
   it("uses the visible Ride canvas dimensions instead of the hidden route canvas", () => {
     expect(getRideViewportSize(

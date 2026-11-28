@@ -42,7 +42,12 @@ import {
 import { createTerrainMeshData, type TerrainElevationSampler } from "./terrainGeometry";
 import { createTerrainScenery } from "./terrainScenery";
 import { getLidarPatchBounds } from "./lidarBounds";
-import { createRideRoadMarkings, getRideCameraPose, getRideViewportSize } from "./riderScene";
+import {
+  createRideRoadMarkings,
+  getRideCameraPose,
+  getRideFrameElapsedSeconds,
+  getRideViewportSize,
+} from "./riderScene";
 import {
   createAppModel,
   createAppRuntime,
@@ -113,8 +118,19 @@ if (
 
 const viewTabs = [showRouteViewButton, showMapViewButton, showRideViewButton] as const;
 
-const renderAppView = (model: AppModel): void => {
+const rideControlElements = {
+  playButton: ridePlayButton,
+  progress: rideProgress,
+  speed: rideSpeed,
+  readout: rideReadout,
+};
+
+const renderAppView = (model: AppModel, message?: AppMessage): void => {
   const view = viewApp(model);
+  if (message?.type === "RideFrameElapsed") {
+    renderRideControls(rideControlElements, view.ride);
+    return;
+  }
   view.tabs.forEach(({ selected, tabIndex }, index) => {
     viewTabs[index].setAttribute("aria-selected", String(selected));
     viewTabs[index].tabIndex = tabIndex;
@@ -133,12 +149,7 @@ const renderAppView = (model: AppModel): void => {
   emptyState.hidden = view.emptyStateHidden;
   viewer.classList.toggle("is-dragging", view.isDraggingFile);
   terrainVisibilityToggle.checked = view.terrainVisible;
-  renderRideControls({
-    playButton: ridePlayButton,
-    progress: rideProgress,
-    speed: rideSpeed,
-    readout: rideReadout,
-  }, view.ride);
+  renderRideControls(rideControlElements, view.ride);
   statusMessage.textContent = view.statusMessage;
   statusMessage.classList.toggle("is-error", view.statusIsError);
   engineError.hidden = view.viewerError === null;
@@ -171,10 +182,13 @@ const initializeViewer = async (): Promise<void> => {
     let updateTerrainForZoom = (): void => {};
     let profileView: ReturnType<typeof createTrackProfileView> | null = null;
     let lastRideFrameTime: number | null = null;
+    let lastTerrainCoverageCheckMs = Number.NEGATIVE_INFINITY;
     let rideRenderer: RideSceneRenderer | null = null;
     let rideRendererLoad: Promise<void> | null = null;
     let updateRideCamera = (): void => {};
     let clearSceneHover = (): void => {};
+    let refreshRouteLandscape = (): void => {};
+    let routeLandscapeNeedsRefresh = false;
     let activateSceneView = (_view: ViewMode): void => {};
 
     const focusTrackPoint = (index: number, metersPerPixel?: number): void => {
@@ -311,6 +325,9 @@ const initializeViewer = async (): Promise<void> => {
       const isRideActive = view === "ride";
       rideCanvas.hidden = !isRideActive;
       routeRenderer.setActive(view === "route");
+      if (view === "route") {
+        refreshRouteLandscape();
+      }
       if (isRideActive && rideRenderer === null && rideRendererLoad === null) {
         rideRendererLoad = import("./rideRenderer").then(({ createRideRenderer }) => {
           rideRenderer = createRideRenderer(rideCanvas);
@@ -421,15 +438,23 @@ const initializeViewer = async (): Promise<void> => {
     });
     canvas.addEventListener("pointerleave", hoverOverlay.hide);
     const advanceRide = (now: number): void => {
-      const elapsedSeconds = lastRideFrameTime === null ? 0 : Math.min(0.1, Math.max(0, now - lastRideFrameTime) / 1000);
+      const elapsedSeconds = getRideFrameElapsedSeconds(lastRideFrameTime, now);
       lastRideFrameTime = now;
       if (model().activeView === "ride" && model().playback.isPlaying && activeGeometry !== null) {
         dispatch({ type: "RideFrameElapsed", elapsedSeconds });
-        updateTerrainForZoom();
+        if (now - lastTerrainCoverageCheckMs >= 500) {
+          lastTerrainCoverageCheckMs = now;
+          updateTerrainForZoom();
+        }
       }
       requestAnimationFrame(advanceRide);
     };
     requestAnimationFrame(advanceRide);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        lastRideFrameTime = null;
+      }
+    });
     const refreshHoverOverlay = (): void => {
       hoverOverlay.refresh();
       requestAnimationFrame(refreshHoverOverlay);
@@ -521,7 +546,16 @@ const initializeViewer = async (): Promise<void> => {
         features: OpenStreetMapFeatures,
         gridSize: number,
         fitCamera: boolean,
+        updateRideEnvironment = true,
       ): void => {
+        if (updateRideEnvironment) {
+          rideRenderer?.setEnvironment(elevationData, features);
+        }
+        if (model().activeView === "ride") {
+          routeLandscapeNeedsRefresh = true;
+          return;
+        }
+        routeLandscapeNeedsRefresh = false;
         const landUseIndex = createLandUseSpatialIndex(features.areas, features.buildings);
         const terrainColorAt = features.areas.length === 0
           ? undefined
@@ -531,7 +565,6 @@ const initializeViewer = async (): Promise<void> => {
         const scenery = createTerrainScenery(terrain, geometry, undefined, features, landUseIndex);
         routeRenderer.setLandscape(terrain, scenery);
         routeRenderer.setTerrainVisible(model().terrainVisible);
-        rideRenderer?.setEnvironment(elevationData, features);
 
         const cameraUnchanged =
           Math.abs(camera.alpha - fittedCamera.alpha) < 1e-6 &&
@@ -557,6 +590,18 @@ const initializeViewer = async (): Promise<void> => {
       const initialMapZoom = currentTerrainView()?.zoom ?? 8;
       const getGridSizeAtZoom = (mapZoom: number): number =>
         Math.max(17, Math.min(129, Math.round(65 * 2 ** (mapZoom - initialMapZoom))));
+      refreshRouteLandscape = (): void => {
+        if (!routeLandscapeNeedsRefresh) {
+          return;
+        }
+        renderLandscape(
+          bestTerrainDem,
+          activeTerrainFeatures,
+          getGridSizeAtZoom(currentTerrainView()?.zoom ?? initialMapZoom),
+          true,
+          false,
+        );
+      };
       const getTerrainCoverageKey = (coverage: ReturnType<typeof getTerrainTileCoverage>, view: TerrainView): string =>
         `${coverage.zoom}:${coverage.minX}:${coverage.maxX}:${coverage.minY}:${coverage.maxY}:${JSON.stringify(getLidarPatchBounds(coverage, view))}`;
 

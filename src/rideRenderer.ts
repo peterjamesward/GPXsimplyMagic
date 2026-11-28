@@ -11,12 +11,13 @@ import {
 } from "./openStreetMap";
 import { createMappedRoadMeshData, type MappedRoadSurface } from "./mappedRoadGeometry";
 import {
-  advanceRideWindClock,
+  canBuildRideTerrainChunk,
   createRideRoadMarkings,
-  createRideWindClock,
   getRideTerrainChunkPlan,
   rideTerrainChunkSizeMeters,
+  shouldRefreshRideTerrainPlan,
   type RideCameraPose,
+  type RideTerrainPlanAnchor,
   type RideTerrainChunk,
 } from "./riderScene";
 import {
@@ -31,7 +32,12 @@ import {
   getRideTreePlacementTarget,
   type StylizedTreePlacement,
 } from "./vegetationPlacement";
-import { createStylizedGrassMesh, createStylizedTreeGroup, loadStylizedVegetationAssets, updateStylizedVegetationWind, type StylizedVegetationAssets } from "./stylizedVegetation";
+import {
+  createStylizedGrassMesh,
+  createStylizedTreeGroup,
+  loadStylizedVegetationAssets,
+  type StylizedVegetationAssets,
+} from "./stylizedVegetation";
 import {
   getGroundTextureProfile,
   loadSurfaceTexture,
@@ -40,8 +46,16 @@ import {
   type SurfaceTextureName,
 } from "./surfaceTextures";
 
-type TerrainChunkRecord = Readonly<{ group: THREE.Group; revision: number }>;
+type TerrainChunkRecord = Readonly<{
+  group: THREE.Group;
+  revision: number;
+}>;
 type PendingChunk = Readonly<{ descriptor: RideTerrainChunk; revision: number }>;
+type RideIdleDeadline = Readonly<{ didTimeout: boolean; timeRemaining: () => number }>;
+type RideIdleWindow = Window & {
+  requestIdleCallback?: (callback: (deadline: RideIdleDeadline) => void, options?: { timeout: number }) => number;
+  cancelIdleCallback?: (handle: number) => void;
+};
 
 export type RideSceneRenderer = Readonly<{
   setRoute: (geometry: TrackMeshData) => void;
@@ -623,7 +637,7 @@ const makeChunkGroup = (
 
 export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer => {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: "high-performance" });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
@@ -738,10 +752,13 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
   let isActive = false;
   let playbackPaused = true;
   let animationFrame: number | null = null;
+  let chunkBuildPending = false;
+  let cancelChunkBuild: (() => void) | null = null;
   let disposed = false;
   let lastTerrainPlan = "";
+  let lastTerrainPlanAnchor: RideTerrainPlanAnchor | null = null;
+  let configuredSceneScale: number | null = null;
   let stylizedAssets: StylizedVegetationAssets | null = null;
-  let windClock = createRideWindClock(performance.now() / 1000);
 
   const resize = (): void => {
     const bounds = canvas.getBoundingClientRect();
@@ -781,6 +798,16 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
       x: currentPose.target.x - currentPose.position.x,
       z: currentPose.target.z - currentPose.position.z,
     };
+    if (
+      lastTerrainPlan !== "" &&
+      !shouldRefreshRideTerrainPlan(lastTerrainPlanAnchor, currentPose.position, direction, activeGeometry.projection.sceneUnitsPerMeter)
+    ) {
+      return;
+    }
+    lastTerrainPlanAnchor = Object.freeze({
+      position: Object.freeze({ x: currentPose.position.x, z: currentPose.position.z }),
+      direction: Object.freeze({ x: direction.x, z: direction.z }),
+    });
     const plan = getRideTerrainChunkPlan(
       currentPose.position,
       direction,
@@ -796,6 +823,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     pendingChunks = plan
       .filter((descriptor) => chunks.get(descriptor.key)?.revision !== dataRevision)
       .map((descriptor) => Object.freeze({ descriptor, revision: dataRevision }));
+    scheduleChunkBuild();
   };
 
   void loadStylizedVegetationAssets().then((assets) => {
@@ -812,7 +840,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
   });
 
   const buildOnePendingChunk = (): void => {
-    if (activeGeometry === null || routeIndex === null) return;
+    if (!canBuildRideTerrainChunk(isActive) || activeGeometry === null || routeIndex === null) return;
     while (pendingChunks.length > 0) {
       const pending = pendingChunks.shift();
       if (
@@ -836,17 +864,45 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
       );
       removeChunk(pending.descriptor.key);
       scene.add(group);
-      chunks.set(pending.descriptor.key, Object.freeze({ group, revision: pending.revision }));
+      chunks.set(pending.descriptor.key, Object.freeze({
+        group,
+        revision: pending.revision,
+      }));
       return;
+    }
+  };
+
+  const scheduleChunkBuild = (): void => {
+    if (chunkBuildPending || disposed || !canBuildRideTerrainChunk(isActive) || pendingChunks.length === 0) return;
+    chunkBuildPending = true;
+    const build = (): void => {
+      chunkBuildPending = false;
+      cancelChunkBuild = null;
+      if (disposed || !canBuildRideTerrainChunk(isActive)) return;
+      buildOnePendingChunk();
+      scheduleChunkBuild();
+    };
+    const idleWindow = window as RideIdleWindow;
+    if (idleWindow.requestIdleCallback !== undefined) {
+      const handle = idleWindow.requestIdleCallback((deadline) => {
+        if (!deadline.didTimeout && deadline.timeRemaining() < 4) {
+          chunkBuildPending = false;
+          cancelChunkBuild = null;
+          scheduleChunkBuild();
+          return;
+        }
+        build();
+      }, { timeout: playbackPaused ? 1_000 : 250 });
+      cancelChunkBuild = () => idleWindow.cancelIdleCallback?.(handle);
+    } else {
+      const handle = window.setTimeout(build, playbackPaused ? 100 : 250);
+      cancelChunkBuild = () => window.clearTimeout(handle);
     }
   };
 
   const draw = (): void => {
     animationFrame = null;
     if (!isActive || disposed) return;
-    buildOnePendingChunk();
-    windClock = advanceRideWindClock(windClock, performance.now() / 1000, playbackPaused);
-    if (!playbackPaused) updateStylizedVegetationWind(scene, windClock.timeSeconds);
     renderer.render(scene, camera);
     animationFrame = window.requestAnimationFrame(draw);
   };
@@ -864,20 +920,26 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     camera.lookAt(pose.target.x, pose.target.y, pose.target.z);
     sky.position.copy(camera.position);
     const scale = activeGeometry?.projection.sceneUnitsPerMeter ?? 1;
-    const horizon = 560 * scale;
-    sky.scale.setScalar(Math.max(80 * scale, horizon * 1.4));
-    camera.near = Math.max(0.00002, scale * 0.02);
-    camera.far = Math.max(12, horizon * 2.2);
-    camera.updateProjectionMatrix();
-    sun.position.set(pose.position.x - 280 * scale, pose.position.y + 430 * scale, pose.position.z - 220 * scale);
-    sun.target.position.set(pose.position.x, pose.position.y, pose.position.z);
-    sun.shadow.camera.left = -180 * scale;
-    sun.shadow.camera.right = 180 * scale;
-    sun.shadow.camera.top = 180 * scale;
-    sun.shadow.camera.bottom = -180 * scale;
-    sun.shadow.camera.far = 920 * scale;
-    sun.shadow.camera.updateProjectionMatrix();
-    scene.fog = new THREE.FogExp2("#b9c8c7", 1.25 / Math.max(1, horizon));
+    if (configuredSceneScale !== scale) {
+      const horizon = 560 * scale;
+      sky.scale.setScalar(Math.max(80 * scale, horizon * 1.4));
+      camera.near = Math.max(0.00002, scale * 0.02);
+      camera.far = Math.max(12, horizon * 2.2);
+      camera.updateProjectionMatrix();
+      sun.shadow.camera.left = -180 * scale;
+      sun.shadow.camera.right = 180 * scale;
+      sun.shadow.camera.top = 180 * scale;
+      sun.shadow.camera.bottom = -180 * scale;
+      sun.shadow.camera.far = 920 * scale;
+      sun.shadow.camera.updateProjectionMatrix();
+      scene.fog = new THREE.FogExp2("#b9c8c7", 1.25 / Math.max(1, horizon));
+      configuredSceneScale = scale;
+    }
+    if (playbackPaused) {
+      sun.position.set(pose.position.x - 280 * scale, pose.position.y + 430 * scale, pose.position.z - 220 * scale);
+      sun.target.position.set(pose.position.x, pose.position.y, pose.position.z);
+      sun.shadow.needsUpdate = true;
+    }
     syncChunks();
   };
 
@@ -929,22 +991,41 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     },
     setCameraPose: setPose,
     setPlaybackPaused: (paused: boolean): void => {
-      windClock = advanceRideWindClock(windClock, performance.now() / 1000, playbackPaused);
       playbackPaused = paused;
+      renderer.shadowMap.enabled = paused;
+      if (paused && currentPose !== null) {
+        setPose(currentPose);
+      }
+      if (chunkBuildPending) {
+        cancelChunkBuild?.();
+        cancelChunkBuild = null;
+        chunkBuildPending = false;
+      }
+      scheduleChunkBuild();
     },
     setActive: (active: boolean): void => {
-      windClock = advanceRideWindClock(windClock, performance.now() / 1000, true);
       isActive = active;
-      if (active) start();
-      else if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-        animationFrame = null;
+      if (active) {
+        start();
+        syncChunks();
+        scheduleChunkBuild();
+      } else {
+        if (animationFrame !== null) {
+          window.cancelAnimationFrame(animationFrame);
+          animationFrame = null;
+        }
+        cancelChunkBuild?.();
+        cancelChunkBuild = null;
+        chunkBuildPending = false;
       }
     },
     dispose: (): void => {
       disposed = true;
       isActive = false;
       if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+      cancelChunkBuild?.();
+      cancelChunkBuild = null;
+      chunkBuildPending = false;
       resizeObserver.disconnect();
       chunks.forEach((_record, key) => removeChunk(key));
       if (routeGroup !== null) {

@@ -16,28 +16,39 @@ export const rideTerrainChunkSizeMeters = 160;
 export const rideTerrainMaximumDistanceMeters = 560;
 
 export type RideViewportSize = Readonly<{ width: number; height: number }>;
-export type RideWindClock = Readonly<{ timeSeconds: number; frameTimeSeconds: number }>;
+export type RideTerrainPlanAnchor = Readonly<{
+  position: Readonly<{ x: number; z: number }>;
+  direction: Readonly<{ x: number; z: number }>;
+}>;
 
-export const createRideWindClock = (frameTimeSeconds: number): RideWindClock => {
-  if (!Number.isFinite(frameTimeSeconds)) {
-    throw new Error("Ride wind clock time must be finite.");
+export const canBuildRideTerrainChunk = (isActive: boolean): boolean => isActive;
+
+export const shouldRefreshRideTerrainPlan = (
+  previous: RideTerrainPlanAnchor | null,
+  position: Readonly<{ x: number; z: number }>,
+  direction: Readonly<{ x: number; z: number }>,
+  sceneUnitsPerMeter: number,
+): boolean => {
+  if (![position.x, position.z, direction.x, direction.z, sceneUnitsPerMeter].every(Number.isFinite) || sceneUnitsPerMeter <= 0) {
+    throw new Error("Ride terrain planning requires finite positions and a positive world scale.");
   }
-  return Object.freeze({ timeSeconds: 0, frameTimeSeconds });
+  if (previous === null) return true;
+
+  const movementMeters = Math.hypot(position.x - previous.position.x, position.z - previous.position.z) / sceneUnitsPerMeter;
+  const currentLength = Math.hypot(direction.x, direction.z);
+  const previousLength = Math.hypot(previous.direction.x, previous.direction.z);
+  const directionDot = currentLength > 0 && previousLength > 0
+    ? (direction.x * previous.direction.x + direction.z * previous.direction.z) / (currentLength * previousLength)
+    : -1;
+
+  return movementMeters >= 32 || directionDot < Math.cos((8 * Math.PI) / 180);
 };
 
-export const advanceRideWindClock = (
-  clock: RideWindClock,
-  frameTimeSeconds: number,
-  paused: boolean,
-): RideWindClock => {
-  if (![clock.timeSeconds, clock.frameTimeSeconds, frameTimeSeconds].every(Number.isFinite)) {
-    throw new Error("Ride wind clock time must be finite.");
+export const getRideFrameElapsedSeconds = (previousFrameTimeMs: number | null, frameTimeMs: number): number => {
+  if (!Number.isFinite(frameTimeMs) || (previousFrameTimeMs !== null && !Number.isFinite(previousFrameTimeMs))) {
+    throw new Error("Ride frame timestamps must be finite.");
   }
-  const elapsedSeconds = paused ? 0 : Math.max(0, frameTimeSeconds - clock.frameTimeSeconds);
-  return Object.freeze({
-    timeSeconds: clock.timeSeconds + elapsedSeconds,
-    frameTimeSeconds,
-  });
+  return previousFrameTimeMs === null ? 0 : Math.max(0, frameTimeMs - previousFrameTimeMs) / 1000;
 };
 
 export const getRideViewportSize = (

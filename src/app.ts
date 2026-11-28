@@ -245,7 +245,7 @@ export type AppRuntime = Readonly<{
 
 export const createAppRuntime = (
   initialModel: AppModel,
-  render: (model: AppModel) => void,
+  render: (model: AppModel, message?: AppMessage) => void,
   runEffect: (effect: AppEffect, dispatch: (message: AppMessage) => void) => void,
 ): AppRuntime => {
   let model = initialModel;
@@ -255,7 +255,7 @@ export const createAppRuntime = (
       return;
     }
     model = result.model;
-    render(model);
+    render(model, message);
     result.effects.forEach((effect) => runEffect(effect, dispatch));
   };
   render(model);

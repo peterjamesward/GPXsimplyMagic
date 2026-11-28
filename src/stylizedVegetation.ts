@@ -59,34 +59,6 @@ const getMeshBounds = (geometry: THREE.BufferGeometry): THREE.Box3 => {
   return geometry.boundingBox?.clone() ?? new THREE.Box3();
 };
 
-const addWind = (
-  material: THREE.MeshStandardMaterial,
-  baseY: number,
-  height: number,
-  amplitude: number,
-  key: string,
-): void => {
-  const windTime = { value: 0 };
-  material.userData.stylizedWindTime = windTime;
-  material.onBeforeCompile = (shader): void => {
-    shader.uniforms.stylizedWindTime = windTime;
-    shader.vertexShader = shader.vertexShader.replace(
-      "#include <common>",
-      "#include <common>\nuniform float stylizedWindTime;",
-    ).replace(
-      "#include <begin_vertex>",
-      `#include <begin_vertex>
-       #ifdef USE_INSTANCING
-       float stylizedHeight = clamp((position.y - ${baseY.toFixed(5)}) / ${height.toFixed(5)}, 0.0, 1.0);
-       float stylizedPhase = stylizedWindTime * 1.2 + instanceMatrix[3].x * 0.17 + instanceMatrix[3].z * 0.13;
-       transformed.x += sin(stylizedPhase + stylizedHeight * 0.8) * ${amplitude.toFixed(5)} * stylizedHeight;
-       transformed.z += cos(stylizedPhase * 0.71 + stylizedHeight) * ${ (amplitude * 0.34).toFixed(5)} * stylizedHeight;
-       #endif`,
-    );
-  };
-  material.customProgramCacheKey = () => `stylized-vegetation-wind-${key}`;
-};
-
 const disposeScene = (root: THREE.Object3D, textures: Set<THREE.Texture>): void => {
   root.traverse((object) => {
     if (!(object as THREE.Mesh).isMesh) return;
@@ -143,9 +115,6 @@ export const loadStylizedVegetationAssets = async (): Promise<StylizedVegetation
   const treeBaseY = Math.min(trunkBounds.min.y, canopyBaseY);
   const treeTopY = Math.max(trunkBounds.max.y, canopyTopY);
   const treeHeight = Math.max(0.001, treeTopY - treeBaseY);
-  addWind(grassMaterial, grassBounds.min.y, grassBounds.max.y - grassBounds.min.y, 0.16, "grass");
-  addWind(leafMaterial, leafBounds.min.y, leafBounds.max.y - leafBounds.min.y, 0.28, "leaves");
-
   return Object.freeze({
     grassGeometry,
     grassMaterial,
@@ -254,16 +223,4 @@ export const createStylizedTreeGroup = (
   leaves.instanceMatrix.needsUpdate = true;
   group.add(leaves);
   return group;
-};
-
-export const updateStylizedVegetationWind = (root: THREE.Object3D, timeSeconds: number): void => {
-  root.traverse((object) => {
-    if (!(object as THREE.Mesh).isMesh && !(object as THREE.InstancedMesh).isInstancedMesh) return;
-    const mesh = object as THREE.Mesh;
-    const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    materials.forEach((material) => {
-      const windTime = material.userData.stylizedWindTime as { value: number } | undefined;
-      if (windTime !== undefined) windTime.value = timeSeconds;
-    });
-  });
 };

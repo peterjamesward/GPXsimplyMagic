@@ -129,4 +129,20 @@ describe("Elm-style application state", () => {
     expect(renderedViews).toEqual(["route", "map"]);
     expect(effects).toEqual(["ActivateView", "UpdateTerrainForZoom"]);
   });
+
+  it("passes the dispatched message to renderers so frame updates can stay lightweight", () => {
+    const model = loadTrack().model;
+    const renderedMessages: Array<string | undefined> = [];
+    const runtime = createAppRuntime(
+      model,
+      (_model, message) => renderedMessages.push(message?.type),
+      () => {},
+    );
+
+    runtime.dispatch({ type: "SelectView", view: "ride" });
+    runtime.dispatch({ type: "RideActionActivated" });
+    runtime.dispatch({ type: "RideFrameElapsed", elapsedSeconds: 0.1 });
+
+    expect(renderedMessages).toEqual([undefined, "SelectView", "RideActionActivated", "RideFrameElapsed"]);
+  });
 });

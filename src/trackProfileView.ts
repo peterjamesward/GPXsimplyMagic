@@ -44,6 +44,32 @@ export const createTrackProfileView = (
   let riderDistanceMeters: number | null = null;
   let dragging = false;
   let lastPointer: PointerPosition | null = null;
+  const riderMarkerLine = canvas.ownerDocument.createElement("div");
+  const riderMarkerDot = canvas.ownerDocument.createElement("div");
+  riderMarkerLine.setAttribute("aria-hidden", "true");
+  riderMarkerDot.setAttribute("aria-hidden", "true");
+  Object.assign(riderMarkerLine.style, {
+    position: "absolute",
+    zIndex: "1",
+    display: "none",
+    width: "0",
+    borderLeft: "1.5px dashed #76ddbd",
+    pointerEvents: "none",
+  });
+  Object.assign(riderMarkerDot.style, {
+    position: "absolute",
+    zIndex: "1",
+    display: "none",
+    width: "8px",
+    height: "8px",
+    boxSizing: "border-box",
+    borderRadius: "50%",
+    background: "#76ddbd",
+    border: "1px solid #10201b",
+    transform: "translate(-50%, -50%)",
+    pointerEvents: "none",
+  });
+  canvas.parentElement?.append(riderMarkerLine, riderMarkerDot);
 
   const getCanvasSize = (): Readonly<{ width: number; height: number }> => {
     const bounds = canvas.getBoundingClientRect();
@@ -53,6 +79,37 @@ export const createTrackProfileView = (
   const getPlot = (): TrackProfilePlotBounds => {
     const { width, height } = getCanvasSize();
     return getTrackProfilePlotBounds(width, height);
+  };
+
+  const updateRiderMarker = (): void => {
+    const hide = (): void => {
+      riderMarkerLine.style.display = "none";
+      riderMarkerDot.style.display = "none";
+    };
+    if (riderDistanceMeters === null || viewState === null) {
+      hide();
+      return;
+    }
+    const { width, height } = getCanvasSize();
+    const plot = getTrackProfilePlotBounds(width, height);
+    const distanceRange = viewState.maxDistanceMeters - viewState.minDistanceMeters;
+    const riderPoint = getTrackProfilePointAtDistance(routePoints, riderDistanceMeters);
+    if (
+      width <= 0 || height <= 0 || plot.width <= 0 || plot.height <= 0 || distanceRange <= 0 ||
+      riderPoint === null || riderDistanceMeters < viewState.minDistanceMeters || riderDistanceMeters > viewState.maxDistanceMeters
+    ) {
+      hide();
+      return;
+    }
+    const x = plot.left + ((riderDistanceMeters - viewState.minDistanceMeters) / distanceRange) * plot.width;
+    const point = getTrackProfileScreenPoint(riderPoint.point, viewState, plot);
+    riderMarkerLine.style.display = "block";
+    riderMarkerLine.style.left = `${x}px`;
+    riderMarkerLine.style.top = `${plot.top}px`;
+    riderMarkerLine.style.height = `${plot.height}px`;
+    riderMarkerDot.style.display = "block";
+    riderMarkerDot.style.left = `${x}px`;
+    riderMarkerDot.style.top = `${point.y}px`;
   };
 
   const getPointerPosition = (event: PointerEvent | WheelEvent | MouseEvent): PointerPosition => {
@@ -181,6 +238,7 @@ export const createTrackProfileView = (
     context.drawImage(baseCanvas, 0, 0, backingWidth, backingHeight, 0, 0, width, height);
 
     if (viewState === null) {
+      updateRiderMarker();
       return;
     }
     const plot = getTrackProfilePlotBounds(width, height);
@@ -188,31 +246,9 @@ export const createTrackProfileView = (
     context.beginPath();
     context.rect(plot.left, plot.top, plot.width, plot.height);
     context.clip();
-    if (riderDistanceMeters !== null) {
-      const riderPoint = getTrackProfilePointAtDistance(routePoints, riderDistanceMeters);
-      const distanceRange = viewState.maxDistanceMeters - viewState.minDistanceMeters;
-      if (riderPoint !== null && distanceRange > 0 && riderDistanceMeters >= viewState.minDistanceMeters && riderDistanceMeters <= viewState.maxDistanceMeters) {
-        const x = plot.left + ((riderDistanceMeters - viewState.minDistanceMeters) / distanceRange) * plot.width;
-        const marker = getTrackProfileScreenPoint(riderPoint.point, viewState, plot);
-        context.setLineDash([4, 3]);
-        context.strokeStyle = "#76ddbd";
-        context.lineWidth = 1.5;
-        context.beginPath();
-        context.moveTo(x, plot.top);
-        context.lineTo(x, plot.top + plot.height);
-        context.stroke();
-        context.setLineDash([]);
-        context.beginPath();
-        context.arc(x, marker.y, 4, 0, Math.PI * 2);
-        context.fillStyle = "#76ddbd";
-        context.fill();
-        context.strokeStyle = "#10201b";
-        context.lineWidth = 1;
-        context.stroke();
-      }
-    }
     if (hover === null) {
       context.restore();
+      updateRiderMarker();
       return;
     }
     context.setLineDash([3, 3]);
@@ -228,6 +264,7 @@ export const createTrackProfileView = (
     context.fillStyle = "#fff";
     context.fill();
     context.restore();
+    updateRiderMarker();
   };
 
   const draw = (): void => {
@@ -356,7 +393,7 @@ export const createTrackProfileView = (
     },
     setRiderDistance: (distanceMeters: number | null): void => {
       riderDistanceMeters = distanceMeters;
-      drawHover();
+      updateRiderMarker();
     },
     refresh: draw,
   });

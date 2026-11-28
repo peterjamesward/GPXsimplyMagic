@@ -4,7 +4,7 @@ import type { TerrainMeshData } from "./terrainGeometry";
 import type { TrackMeshData, TrackMeshPart } from "./trackGeometry";
 import { createRouteCamera, getPointerRay as createRoutePointerRay, updateRouteCamera, type RouteCamera, type TrackRay } from "./cameraControls";
 import type { GradientCurtainMeshData } from "./gradientCurtain";
-import { createStylizedGrassMesh, createStylizedTreeGroup, loadStylizedVegetationAssets, updateStylizedVegetationWind, type StylizedVegetationAssets } from "./stylizedVegetation";
+import { createStylizedGrassMesh, createStylizedTreeGroup, loadStylizedVegetationAssets, type StylizedVegetationAssets } from "./stylizedVegetation";
 import { roadSurfaceColor } from "./surfaceTextures";
 
 export type RouteRenderer = Readonly<{
@@ -139,7 +139,6 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
     animationFrame = null;
     if (!active || disposed) return;
     resize();
-    if (landscapeGroup !== null) updateStylizedVegetationWind(landscapeGroup, performance.now() / 1000);
     renderer.render(scene, camera.renderCamera);
     animationFrame = window.requestAnimationFrame(draw);
   };
