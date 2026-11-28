@@ -57,7 +57,7 @@ import {
   type AppModel,
   type ViewMode,
 } from "./app";
-import { renderRideControls } from "./appDom";
+import { renderAnomalyHelp, renderRideControls } from "./appDom";
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
 import { smoothTrack, type TrackSmoothingOption } from "./trackSmoothing";
@@ -91,6 +91,7 @@ const viewerRouteTitle = document.querySelector<HTMLElement>("#viewer-route-titl
 const elevationSource = document.querySelector<HTMLElement>("#elevation-source");
 const trackSmoothingStatus = document.querySelector<HTMLElement>("#track-smoothing-status");
 const trackSmoothingLoading = document.querySelector<HTMLElement>(".track-smoothing-loading");
+const anomalyHelp = document.querySelector<HTMLElement>("#smooth-obvious-anomalies-help");
 const trackSmoothingControls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]"));
 const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
 
@@ -121,8 +122,9 @@ if (
   elevationSource === null ||
   trackSmoothingStatus === null ||
   trackSmoothingLoading === null ||
+  anomalyHelp === null ||
   downloadTrackButton === null ||
-  trackSmoothingControls.length !== 4
+  trackSmoothingControls.length !== 5
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -173,6 +175,7 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
     control.checked = view.trackSmoothingOptions[option];
     control.disabled = view.trackSmoothingDisabled;
   });
+  renderAnomalyHelp(anomalyHelp, view.anomalousPointCount);
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);

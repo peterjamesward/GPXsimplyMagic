@@ -6,7 +6,9 @@ import {
   applyDemElevations,
   defaultTrackSmoothingOptions,
   enforceMinimumTurnRadius,
+  getObviousAnomalyCount,
   getTrackPointTurnRadiusMeters,
+  removeObviousAnomalies,
   smoothTrack,
   smoothTrackGradients,
 } from "../src/trackSmoothing";
@@ -17,6 +19,74 @@ const createTrack = (points: readonly TrackPoint[]): Track => Object.freeze({
 });
 
 describe("track smoothing", () => {
+  it("removes a point with a direction change over 120 degrees and rechecks the new join", () => {
+    const points = [
+      { latitude: 0, longitude: 0, elevationMeters: 10 },
+      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 20 },
+      { latitude: 0, longitude: 0, elevationMeters: 30 },
+      { latitude: 10 / 111_320, longitude: -10 / 111_320, elevationMeters: 40 },
+    ];
+
+    const corrected = removeObviousAnomalies(points);
+
+    expect(getObviousAnomalyCount(points)).toBe(1);
+    expect(corrected).toEqual([points[0], points[2], points[3]]);
+    expect(Object.isFrozen(corrected)).toBe(true);
+  });
+
+  it("leaves routes without sharp reversals unchanged", () => {
+    const points = [
+      { latitude: 0, longitude: 0, elevationMeters: 10 },
+      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 20 },
+      { latitude: 10 / 111_320, longitude: 10 / 111_320, elevationMeters: 30 },
+    ];
+
+    expect(getObviousAnomalyCount(points)).toBe(0);
+    expect(removeObviousAnomalies(points)).toBe(points);
+  });
+
+  it("keeps turns at 120 degrees and removes turns just beyond the threshold", () => {
+    const createTurn = (degrees: number): readonly TrackPoint[] => {
+      const radians = (degrees * Math.PI) / 180;
+      return [
+        { latitude: 0, longitude: 0, elevationMeters: 10 },
+        { latitude: 0, longitude: 10 / 111_320, elevationMeters: 20 },
+        {
+          latitude: (Math.sin(radians) * 10) / 111_320,
+          longitude: (10 + Math.cos(radians) * 10) / 111_320,
+          elevationMeters: 30,
+        },
+      ];
+    };
+
+    expect(getObviousAnomalyCount(createTurn(120))).toBe(0);
+    expect(getObviousAnomalyCount(createTurn(120.1))).toBe(1);
+  });
+
+  it("removes anomalies before applying selected elevation and route operations", () => {
+    const track = createTrack([
+      { latitude: 0, longitude: 0, elevationMeters: 10 },
+      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 20 },
+      { latitude: 0, longitude: 0, elevationMeters: 30 },
+      { latitude: 10 / 111_320, longitude: -10 / 111_320, elevationMeters: 40 },
+    ]);
+    const sampledLongitudes: number[] = [];
+    const options = Object.freeze({ ...defaultTrackSmoothingOptions, removeAnomalies: true, useDemElevations: true });
+
+    const corrected = smoothTrack(track, options, {
+      projection: createTrackMeshData(track.points).projection,
+      elevationAt: (_latitude, longitude) => {
+        sampledLongitudes.push(longitude);
+        return 100;
+      },
+    });
+
+    expect(sampledLongitudes).toHaveLength(3);
+    expect(corrected.points).toHaveLength(3);
+    expect(corrected.points.every((point) => point.elevationMeters === 100)).toBe(true);
+    expect(track.points).toHaveLength(4);
+  });
+
   it("aligns points to the closest road segment within its snap tolerance", () => {
     const track = createTrack([
       { latitude: 0, longitude: 0, elevationMeters: 20 },

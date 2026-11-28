@@ -10,6 +10,7 @@ import {
 } from "./ridePlayback";
 import {
   defaultTrackSmoothingOptions,
+  getObviousAnomalyCount,
   type TrackSmoothingOption,
   type TrackSmoothingOptions,
 } from "./trackSmoothing";
@@ -26,6 +27,7 @@ export type AppModel = Readonly<{
   track: Track | null;
   trackFileName: string | null;
   processedTrack: Track | null;
+  anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
   isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
@@ -84,6 +86,7 @@ export const createAppModel = (terrainVisible = true): AppModel => Object.freeze
   track: null,
   trackFileName: null,
   processedTrack: null,
+  anomalousPointCount: 0,
   trackSmoothingOptions: defaultTrackSmoothingOptions,
   isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
@@ -108,6 +111,7 @@ const status = (message: string, isError = false): AppStatus => Object.freeze({ 
 const hasTrackSmoothingOptions = (options: TrackSmoothingOptions): boolean => Object.values(options).some(Boolean);
 
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
+  left.removeAnomalies === right.removeAnomalies &&
   left.alignToRoads === right.alignToRoads &&
   left.useDemElevations === right.useDemElevations &&
   left.minimumTurnRadius === right.minimumTurnRadius &&
@@ -136,6 +140,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         track: message.track,
         trackFileName: message.fileName,
         processedTrack: message.track,
+        anomalousPointCount: getObviousAnomalyCount(message.track.points),
         isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
         totalDistanceMeters,
         isLoadingTrack: false,

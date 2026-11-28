@@ -7,6 +7,15 @@ export type RideControlElements = Readonly<{
   readout: HTMLOutputElement;
 }>;
 
+export const renderAnomalyHelp = (element: HTMLElement, count: number): void => {
+  const countText = count === 1 ? "1 point" : `${count} points`;
+  const title = `${countText} would be removed from the original GPX by the over-120-degree direction-change check. Points are removed one by one, rechecking after each removal, before other course corrections.`;
+  const label = `Information about obvious anomalies: ${countText} detected before removal.`;
+
+  if (element.title !== title) element.title = title;
+  if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+};
+
 export const renderRideControls = (
   elements: RideControlElements,
   ride: AppView["ride"],

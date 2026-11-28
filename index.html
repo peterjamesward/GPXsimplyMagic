@@ -29,6 +29,11 @@
           <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
           <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
           <div class="smoothing-options">
+            <label class="smoothing-option" for="smooth-obvious-anomalies">
+              <input id="smooth-obvious-anomalies" type="checkbox" data-smoothing-option="removeAnomalies" disabled />
+              <span class="smoothing-option-copy"><strong>Remove obvious anomalies</strong><small>Remove backtracking points over 120°</small></span>
+              <span id="smooth-obvious-anomalies-help" class="smoothing-help" tabindex="0" role="img" aria-label="Information about obvious anomalies" title="The detected count appears here after loading a route. Removes points with direction changes over 120 degrees before other course corrections.">i</span>
+            </label>
             <label class="smoothing-option" for="smooth-road-alignment">
               <input id="smooth-road-alignment" type="checkbox" data-smoothing-option="alignToRoads" disabled />
               <span class="smoothing-option-copy"><strong>Align to road centre lines</strong><small>OpenStreetMap roads · up to 5 m</small></span>

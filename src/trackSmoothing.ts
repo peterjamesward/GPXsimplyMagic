@@ -2,7 +2,7 @@ import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gp
 import type { OpenStreetMapRoad } from "./openStreetMap";
 import type { TrackProjection } from "./trackGeometry";
 
-export type TrackSmoothingOption = "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
+export type TrackSmoothingOption = "removeAnomalies" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -24,6 +24,7 @@ type RoadBranch = Readonly<Bounds & { left: RoadNode; right: RoadNode }>;
 type RoadNode = RoadLeaf | RoadBranch;
 
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
+  removeAnomalies: false,
   alignToRoads: false,
   useDemElevations: false,
   minimumTurnRadius: false,
@@ -37,11 +38,18 @@ const roadSnapDistanceMeters = 5;
 const roadLeafSize = 12;
 const maximumDemInterpolationGapMeters = 100;
 const earthMetersPerDegree = 111_320;
+const anomalyDirectionChangeDegrees = 120;
+const anomalyDirectionChangeToleranceDegrees = 1e-9;
 
 const normalizeLongitude = (longitude: number): number => ((longitude + 180) % 360 + 360) % 360 - 180;
 
 const toLocalPoint = (point: TrackPoint, projection: TrackProjection): LocalPoint => {
-  const longitudeDelta = ((point.longitude - projection.centerLongitude + 540) % 360) - 180;
+  const longitudeDifference = point.longitude - projection.centerLongitude;
+  const longitudeDelta = longitudeDifference >= 180
+    ? longitudeDifference - 360
+    : longitudeDifference < -180
+      ? longitudeDifference + 360
+      : longitudeDifference;
   return Object.freeze({
     x: longitudeDelta * projection.longitudeScale * earthMetersPerDegree,
     z: (point.latitude - projection.centerLatitude) * earthMetersPerDegree,
@@ -54,6 +62,68 @@ const fromLocalPoint = (point: LocalPoint, projection: TrackProjection): TrackPo
   longitude: normalizeLongitude(projection.centerLongitude + point.x / (projection.longitudeScale * earthMetersPerDegree)),
   elevationMeters: point.elevationMeters,
 });
+
+const getDirectionChangeDegrees = (previous: TrackPoint, current: TrackPoint, next: TrackPoint): number | null => {
+  const projection: TrackProjection = {
+    centerLatitude: current.latitude,
+    centerLongitude: current.longitude,
+    longitudeScale: -Math.cos((current.latitude * Math.PI) / 180),
+    sceneUnitsPerMeter: 1,
+  };
+  const previousLocal = toLocalPoint(previous, projection);
+  const currentLocal = toLocalPoint(current, projection);
+  const nextLocal = toLocalPoint(next, projection);
+  const incomingX = currentLocal.x - previousLocal.x;
+  const incomingZ = currentLocal.z - previousLocal.z;
+  const outgoingX = nextLocal.x - currentLocal.x;
+  const outgoingZ = nextLocal.z - currentLocal.z;
+  const incomingLength = Math.hypot(incomingX, incomingZ);
+  const outgoingLength = Math.hypot(outgoingX, outgoingZ);
+  if (incomingLength <= 1e-6 || outgoingLength <= 1e-6) return null;
+
+  const cosine = (incomingX * outgoingX + incomingZ * outgoingZ) / (incomingLength * outgoingLength);
+  return Math.acos(Math.max(-1, Math.min(1, cosine))) * 180 / Math.PI;
+};
+
+const analyzeAnomalies = (points: readonly TrackPoint[]): Readonly<{
+  retainedIndices: readonly number[];
+  removedCount: number;
+}> => {
+  if (points.length < 3) return { retainedIndices: points.map((_point, index) => index), removedCount: 0 };
+
+  const retainedIndices: number[] = [];
+  let removedCount = 0;
+  points.forEach((_point, index) => {
+    retainedIndices.push(index);
+    while (retainedIndices.length >= 3) {
+      const lastIndex = retainedIndices.length - 1;
+      const previous = points[retainedIndices[lastIndex - 2]];
+      const current = points[retainedIndices[lastIndex - 1]];
+      const next = points[retainedIndices[lastIndex]];
+      const directionChange = getDirectionChangeDegrees(previous, current, next);
+      if (
+        directionChange === null ||
+        directionChange <= anomalyDirectionChangeDegrees + anomalyDirectionChangeToleranceDegrees
+      ) {
+        break;
+      }
+
+      retainedIndices[lastIndex - 1] = retainedIndices[lastIndex];
+      retainedIndices.pop();
+      removedCount += 1;
+    }
+  });
+  return { retainedIndices, removedCount };
+};
+
+export const getObviousAnomalyCount = (points: readonly TrackPoint[]): number => analyzeAnomalies(points).removedCount;
+
+export const removeObviousAnomalies = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
+  const result = analyzeAnomalies(points);
+  return result.removedCount === 0
+    ? points
+    : Object.freeze(result.retainedIndices.map((index) => points[index]));
+};
 
 const toLocalRoadPoint = (point: Readonly<{ x: number; z: number }>, projection: TrackProjection) => Object.freeze({
   x: point.x / projection.sceneUnitsPerMeter,
@@ -409,6 +479,9 @@ export const smoothTrack = (
   context: TrackSmoothingContext,
 ): Track => {
   let points = track.points;
+  if (options.removeAnomalies) {
+    points = removeObviousAnomalies(points);
+  }
   if (options.alignToRoads && context.roads !== undefined) {
     points = alignTrackPointsToRoads(points, context.roads, context.projection);
   }

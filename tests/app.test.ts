@@ -149,6 +149,27 @@ describe("Elm-style application state", () => {
     expect(viewApp(applied.model).trackSmoothingOptions.smoothGradient).toBe(true);
   });
 
+  it("exposes the original route's anomaly count for the option help popup", () => {
+    const anomalousTrack: Track = Object.freeze({
+      name: "Anomalous route",
+      points: Object.freeze([
+        Object.freeze({ latitude: 0, longitude: 0, elevationMeters: 10 }),
+        Object.freeze({ latitude: 0, longitude: 0.0001, elevationMeters: 20 }),
+        Object.freeze({ latitude: 0, longitude: 0, elevationMeters: 30 }),
+        Object.freeze({ latitude: 0.0001, longitude: -0.0001, elevationMeters: 40 }),
+      ]),
+    });
+    const requested = updateApp(createAppModel(), { type: "OpenTrackRequested", file });
+    const loaded = updateApp(requested.model, {
+      type: "TrackParsed",
+      requestId: requested.model.trackRequestId,
+      track: anomalousTrack,
+      fileName: file.name,
+    });
+
+    expect(viewApp(loaded.model).anomalousPointCount).toBe(1);
+  });
+
   it("downloads the processed route with its original filename only when updates are complete", () => {
     const loaded = loadTrack().model;
     const processedTrack: Track = Object.freeze({ ...track, name: "Smoothed route" });

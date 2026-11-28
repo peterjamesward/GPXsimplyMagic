@@ -13,6 +13,7 @@ export type AppView = Readonly<{
   emptyStateHidden: boolean;
   isDraggingFile: boolean;
   terrainVisible: boolean;
+  anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -62,6 +63,7 @@ export const viewApp = (model: AppModel): AppView => {
     emptyStateHidden: isRouteLoaded,
     isDraggingFile: model.isDraggingFile,
     terrainVisible: model.terrainVisible,
+    anomalousPointCount: model.anomalousPointCount,
     trackSmoothingOptions: model.trackSmoothingOptions,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,

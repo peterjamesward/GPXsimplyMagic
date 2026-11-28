@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it } from "vitest";
-import { renderRideControls } from "../src/appDom";
+import { renderAnomalyHelp, renderRideControls } from "../src/appDom";
 import { createAppModel, createAppRuntime } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
@@ -83,5 +83,21 @@ describe("Ride control DOM rendering", () => {
     expect(runtime.getModel().playback.isPlaying).toBe(false);
     expect(controls.playButton.textContent).toBe("Resume ride");
     expect(controls.playButton.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("anomaly help popup", () => {
+  it("reports how many original points will be removed accessibly", () => {
+    const help = document.createElement("span");
+
+    renderAnomalyHelp(help, 4);
+
+    expect(help.title).toContain("4 points");
+    expect(help.title).toContain("original GPX");
+    expect(help.title).toContain("one by one");
+    expect(help.getAttribute("aria-label")).toContain("4 points detected before removal");
+
+    renderAnomalyHelp(help, 0);
+    expect(help.title).toContain("0 points would be removed");
   });
 });
