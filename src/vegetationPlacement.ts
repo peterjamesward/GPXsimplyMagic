@@ -1,6 +1,6 @@
 import type { TerrainMeshData, TerrainChunkBounds } from "./terrainGeometry";
 import type { LandUseSpatialIndex } from "./openStreetMap";
-import { createRouteConstraintIndex } from "./routeConstraints";
+import { createRouteConstraintIndex, type RouteConstraintIndex } from "./routeConstraints";
 import type { TrackMeshData } from "./trackGeometry";
 
 export type StylizedTreePlacement = Readonly<{
@@ -72,12 +72,12 @@ export const createStylizedGrassPlacements = (
   requestedCount: number,
   bounds: TerrainChunkBounds = terrain.bounds,
   mode: GrassPlacementMode = "area",
+  routeIndex: RouteConstraintIndex = createRouteConstraintIndex(geometry.routePoints),
 ): readonly StylizedGrassPlacement[] => {
   const count = Math.max(0, Math.min(40_000, Math.round(requestedCount)));
   if (count === 0) return Object.freeze([]);
 
   const random = createRandom(seed);
-  const routeIndex = createRouteConstraintIndex(geometry.routePoints);
   const sceneUnitsPerMeter = geometry.projection.sceneUnitsPerMeter;
   const routeStart = geometry.routePoints[0].distanceMeters;
   const routeEnd = geometry.routePoints.at(-1)?.distanceMeters ?? routeStart;

@@ -1,3 +1,4 @@
+import "maplibre-gl/dist/maplibre-gl.css";
 import { Map as MapLibreMap, NavigationControl, type GeoJSONSource } from "maplibre-gl";
 import type { TrackPoint } from "./gpx";
 import { getContinuousLongitudes } from "./trackGeometry";
