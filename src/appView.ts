@@ -1,5 +1,6 @@
 import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
+import type { TrackSmoothingOptions } from "./trackSmoothing";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -12,6 +13,10 @@ export type AppView = Readonly<{
   emptyStateHidden: boolean;
   isDraggingFile: boolean;
   terrainVisible: boolean;
+  trackSmoothingOptions: TrackSmoothingOptions;
+  trackSmoothingDisabled: boolean;
+  trackSmoothingPending: boolean;
+  downloadDisabled: boolean;
   ride: Readonly<{
     isDisabled: boolean;
     buttonLabel: string;
@@ -57,6 +62,10 @@ export const viewApp = (model: AppModel): AppView => {
     emptyStateHidden: isRouteLoaded,
     isDraggingFile: model.isDraggingFile,
     terrainVisible: model.terrainVisible,
+    trackSmoothingOptions: model.trackSmoothingOptions,
+    trackSmoothingDisabled: !isRouteLoaded,
+    trackSmoothingPending: model.isTrackSmoothingPending,
+    downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack || model.isTrackSmoothingPending,
     ride: Object.freeze({
       isDisabled: !isRouteLoaded,
       buttonLabel: playback.buttonLabel,

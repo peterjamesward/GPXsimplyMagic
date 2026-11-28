@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  getCameraSyncViewport,
   getMapCameraView,
   getRouteCameraMetersPerPixel,
   getRouteCameraRadiusForMetersPerPixel,
@@ -16,6 +17,22 @@ const projection: TrackProjection = {
 };
 
 describe("camera synchronization", () => {
+  it("uses the visible map viewport when the route canvas is hidden", () => {
+    const hiddenRouteViewport = { width: 0, height: 0 };
+    const viewport = getCameraSyncViewport("map", hiddenRouteViewport, { width: 800, height: 400 });
+    const camera = {
+      target: { x: 0, y: 0, z: 0 },
+      alpha: -Math.PI / 2,
+      beta: Math.PI / 2,
+      radius: 80,
+      fov: Math.PI / 4,
+    };
+
+    expect(viewport).toEqual({ width: 800, height: 400 });
+    expect(getMapCameraView(camera, hiddenRouteViewport, projection)).toBeNull();
+    expect(getMapCameraView(camera, viewport, projection)).not.toBeNull();
+  });
+
   it("translates the route camera into a matching geographic map view", () => {
     const routeCamera = {
       target: { x: 2, y: 4, z: -3 },

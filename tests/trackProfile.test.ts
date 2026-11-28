@@ -9,6 +9,7 @@ import {
   getTrackProfilePointAtPosition,
   getTrackProfileScreenPoint,
   panTrackProfileView,
+  preserveTrackProfileViewForRoute,
   zoomTrackProfileView,
 } from "../src/trackProfile";
 
@@ -44,6 +45,27 @@ describe("track elevation profile", () => {
       (state.maxDistanceMeters - state.minDistanceMeters) / plot.width,
     );
     expect(getTrackProfileMetersPerPixel(state, 0)).toBeNull();
+  });
+
+  it("preserves profile zoom when refreshed route data arrives", () => {
+    const state = createTrackProfileViewState(geometry.routePoints);
+    const zoomed = zoomTrackProfileView(state, geometry.routePoints, 0.4, 0.2);
+    const panned = panTrackProfileView(zoomed, 25, 0, 100, 100);
+    const updatedGeometry = createTrackMeshData([
+      { latitude: 0, longitude: 0, elevationMeters: 100 },
+      { latitude: 0, longitude: 0.001, elevationMeters: 115 },
+      { latitude: 0, longitude: 0.002, elevationMeters: 105 },
+      { latitude: 0, longitude: 0.003, elevationMeters: 100 },
+    ]);
+
+    const refreshed = preserveTrackProfileViewForRoute(panned, updatedGeometry.routePoints);
+
+    expect(getTrackProfileMetersPerPixel(refreshed, 100)).toBeCloseTo(
+      getTrackProfileMetersPerPixel(panned, 100)!,
+      6,
+    );
+    expect(refreshed.minDistanceMeters).toBeGreaterThanOrEqual(refreshed.minDistanceLimitMeters);
+    expect(refreshed.maxDistanceMeters).toBeLessThanOrEqual(refreshed.maxDistanceLimitMeters);
   });
 
   it("centers and rescales the profile around a focused route point", () => {

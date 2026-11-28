@@ -1,4 +1,5 @@
 import {
+  getCameraSyncViewport,
   getMapCameraView,
   getRouteCameraMetersPerPixel,
   getRouteCameraRadiusForMetersPerPixel,
@@ -12,6 +13,7 @@ import {
   fitCameraToBounds,
 } from "./cameraControls";
 import { parseGpx, type Track } from "./gpx";
+import { createTimestampedGpxFilename, serializeGpx } from "./gpxExport";
 import {
   createTrackMeshData,
   getContinuousLongitudes,
@@ -59,6 +61,7 @@ import {
 import { renderRideControls } from "./appDom";
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
+import { smoothTrack, type TrackSmoothingOption } from "./trackSmoothing";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./styles.css";
 
@@ -86,6 +89,10 @@ const statusMessage = document.querySelector<HTMLElement>("#status-message");
 const engineError = document.querySelector<HTMLElement>("#engine-error");
 const viewerRouteTitle = document.querySelector<HTMLElement>("#viewer-route-title");
 const elevationSource = document.querySelector<HTMLElement>("#elevation-source");
+const trackSmoothingStatus = document.querySelector<HTMLElement>("#track-smoothing-status");
+const trackSmoothingLoading = document.querySelector<HTMLElement>(".track-smoothing-loading");
+const trackSmoothingControls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]"));
+const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
 
 if (
   canvas === null ||
@@ -111,7 +118,11 @@ if (
   statusMessage === null ||
   engineError === null ||
   viewerRouteTitle === null ||
-  elevationSource === null
+  elevationSource === null ||
+  trackSmoothingStatus === null ||
+  trackSmoothingLoading === null ||
+  downloadTrackButton === null ||
+  trackSmoothingControls.length !== 4
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -124,6 +135,10 @@ const rideControlElements = {
   speed: rideSpeed,
   readout: rideReadout,
 };
+
+let roadSmoothingDataReady = false;
+let demSmoothingDataReady = false;
+let demSmoothingUnavailable = false;
 
 const renderAppView = (model: AppModel, message?: AppMessage): void => {
   const view = viewApp(model);
@@ -149,6 +164,35 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   emptyState.hidden = view.emptyStateHidden;
   viewer.classList.toggle("is-dragging", view.isDraggingFile);
   terrainVisibilityToggle.checked = view.terrainVisible;
+  trackSmoothingControls.forEach((control) => {
+    const option = control.dataset.smoothingOption as TrackSmoothingOption | undefined;
+    if (option === undefined) return;
+    control.checked = view.trackSmoothingOptions[option];
+    control.disabled = view.trackSmoothingDisabled;
+  });
+  downloadTrackButton.disabled = view.downloadDisabled;
+  trackSmoothingLoading.hidden = !view.trackSmoothingPending;
+  const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);
+  trackSmoothingStatus.classList.toggle("is-loading", view.trackSmoothingPending);
+  trackSmoothingStatus.classList.toggle("is-error", view.statusIsError);
+  trackSmoothingStatus.setAttribute("aria-busy", String(view.trackSmoothingPending));
+  if (view.trackSmoothingPending) {
+    trackSmoothingStatus.textContent = "Please wait — updating the route and views…";
+  } else if (view.statusIsError) {
+    trackSmoothingStatus.textContent = view.statusMessage;
+  } else if (!view.trackSmoothingDisabled && selectedSmoothingOptions && view.trackSmoothingOptions.alignToRoads && !roadSmoothingDataReady) {
+    trackSmoothingStatus.textContent = "Waiting for map road centre lines; unmatched points remain unchanged.";
+  } else if (!view.trackSmoothingDisabled && view.trackSmoothingOptions.useDemElevations && demSmoothingUnavailable) {
+    trackSmoothingStatus.textContent = "Full-route DEM unavailable; GPX heights remain where elevation data is missing.";
+  } else if (!view.trackSmoothingDisabled && view.trackSmoothingOptions.useDemElevations && !demSmoothingDataReady) {
+    trackSmoothingStatus.textContent = "Loading DEM coverage for the full route; GPX heights fill uncovered spans.";
+  } else if (view.trackSmoothingDisabled) {
+    trackSmoothingStatus.textContent = "Load a GPX route to enable course corrections.";
+  } else if (!selectedSmoothingOptions) {
+    trackSmoothingStatus.textContent = "No course corrections selected; showing the imported GPX.";
+  } else {
+    trackSmoothingStatus.textContent = "Available road and elevation data is applied across all views; unmatched areas retain GPX values.";
+  }
   renderRideControls(rideControlElements, view.ride);
   statusMessage.textContent = view.statusMessage;
   statusMessage.classList.toggle("is-error", view.statusIsError);
@@ -179,6 +223,7 @@ const initializeViewer = async (): Promise<void> => {
     let activeTrackLongitudes: readonly number[] = [];
     let activeTrackPointRayIndex = createTrackPointRayIndex([]);
     let syncingMapFromRoute = false;
+    let syncMapCameraToRoute = (): void => {};
     let updateTerrainForZoom = (): void => {};
     let profileView: ReturnType<typeof createTrackProfileView> | null = null;
     let lastRideFrameTime: number | null = null;
@@ -188,8 +233,16 @@ const initializeViewer = async (): Promise<void> => {
     let updateRideCamera = (): void => {};
     let clearSceneHover = (): void => {};
     let refreshRouteLandscape = (): void => {};
+    let renderSmoothedTrack = (_track: Track): void => {};
+    let loadFullRouteDem = (): void => {};
+    let smoothingComputeTimer: number | null = null;
     let routeLandscapeNeedsRefresh = false;
     let activateSceneView = (_view: ViewMode): void => {};
+    const getCameraViewport = () => getCameraSyncViewport(
+      model().activeView,
+      canvas.getBoundingClientRect(),
+      mapContainer.getBoundingClientRect(),
+    );
 
     const focusTrackPoint = (index: number, metersPerPixel?: number): void => {
       const point = activeGeometry?.routePoints[index];
@@ -199,7 +252,7 @@ const initializeViewer = async (): Promise<void> => {
           return;
         }
         dispatch({ type: "RideStartedAtDistance", distanceMeters: point.distanceMeters });
-        const viewport = canvas.getBoundingClientRect();
+        const viewport = getCameraViewport();
         const currentMetersPerPixel = trackProjection === null
           ? null
           : getRouteCameraMetersPerPixel(
@@ -224,6 +277,7 @@ const initializeViewer = async (): Promise<void> => {
         if (focusMetersPerPixel !== null) {
           profileView?.focusOnPoint(index, focusMetersPerPixel);
         }
+        syncMapCameraToRoute();
       }
     };
 
@@ -246,6 +300,7 @@ const initializeViewer = async (): Promise<void> => {
       );
       if (pointIndex !== null) {
         event.preventDefault();
+        syncRouteFromMap();
         focusTrackPoint(pointIndex);
       }
     });
@@ -255,7 +310,7 @@ const initializeViewer = async (): Promise<void> => {
         return;
       }
 
-      const { width, height } = canvas.getBoundingClientRect();
+      const { width, height } = getCameraViewport();
       const center = terrainMap.map.getCenter();
       const routeCamera = getRouteCameraState(
         {
@@ -286,9 +341,9 @@ const initializeViewer = async (): Promise<void> => {
     };
     terrainMap.map.on("move", syncRouteFromMap);
 
-    const syncMapFromRoute = (): void => {
+    syncMapCameraToRoute = (): void => {
       if (model().activeView !== "ride" && trackProjection !== null && terrainMap.map.isStyleLoaded()) {
-        const { width, height } = canvas.getBoundingClientRect();
+        const { width, height } = getCameraViewport();
         const mapView = getMapCameraView(camera, { width, height }, trackProjection);
         if (mapView !== null) {
           const center = terrainMap.map.getCenter();
@@ -310,6 +365,10 @@ const initializeViewer = async (): Promise<void> => {
           }
         }
       }
+    };
+
+    const syncMapFromRoute = (): void => {
+      syncMapCameraToRoute();
 
       if (model().activeView !== "ride") {
         updateTerrainForZoom();
@@ -487,29 +546,15 @@ const initializeViewer = async (): Promise<void> => {
       const requestId = terrainRequestId;
       const requestController = new AbortController();
       terrainRequestController = requestController;
-      const geometry = createTrackMeshData(track.points);
-      trackProjection = geometry.projection;
-      activeGeometry = geometry;
-      rideRenderer?.setRoute(geometry);
-      activeTrackPoints = track.points;
-      activeTrackLongitudes = getContinuousLongitudes(track.points);
-      activeTrackPointRayIndex = createTrackPointRayIndex(geometry.routePoints);
-      profileView.setRoute(geometry.routePoints);
-      terrainMap.setRoute(track.points);
-      const gradientCurtain = createGradientCurtainMeshData(geometry);
-      const cameraBounds = Object.freeze({
+      let fullRouteDemLoadPending = false;
+      let fullRouteDemLoadAttempted = false;
+      const baseGeometry = createTrackMeshData(track.points);
+      let geometry = baseGeometry;
+      let gradientCurtain = createGradientCurtainMeshData(geometry);
+      let cameraBounds = Object.freeze({
         ...geometry.bounds,
         minY: Math.min(geometry.bounds.minY, gradientCurtain.bounds.minY),
       });
-      const roadMarkings = createRideRoadMarkings(
-        geometry.routePoints,
-        geometry.roadHalfWidth,
-        geometry.projection.sceneUnitsPerMeter,
-      );
-      routeRenderer.setRoute(geometry, gradientCurtain, roadMarkings);
-      routeRenderer.setTerrainVisible(model().terrainVisible);
-      hoverOverlay.setRoute(geometry);
-      fitCameraToBounds(camera, canvas, cameraBounds);
       const captureCamera = () => ({
         alpha: camera.alpha,
         beta: camera.beta,
@@ -519,6 +564,7 @@ const initializeViewer = async (): Promise<void> => {
         targetZ: camera.target.z,
       });
       let fittedCamera = captureCamera();
+      trackProjection = geometry.projection;
       const currentTerrainView = (): TerrainView | null => {
         const viewport = getRideViewportSize(
           model().activeView,
@@ -584,8 +630,42 @@ const initializeViewer = async (): Promise<void> => {
 
       activeTerrainFeatures = emptyOpenStreetMapFeatures;
       bestTerrainDem = null;
+      roadSmoothingDataReady = false;
+      demSmoothingDataReady = false;
+      demSmoothingUnavailable = false;
       elevationSource.textContent = "Elevation: loading";
+      const setDisplayedTrack = (displayTrack: Track, fitCamera: boolean): void => {
+        geometry = createTrackMeshData(displayTrack.points, baseGeometry.projection);
+        trackProjection = geometry.projection;
+        activeGeometry = geometry;
+        activeTrackPoints = displayTrack.points;
+        activeTrackLongitudes = getContinuousLongitudes(displayTrack.points);
+        activeTrackPointRayIndex = createTrackPointRayIndex(geometry.routePoints);
+        profileView.setRoute(geometry.routePoints, !fitCamera);
+        terrainMap.setRoute(displayTrack.points);
+        gradientCurtain = createGradientCurtainMeshData(geometry);
+        cameraBounds = Object.freeze({
+          ...geometry.bounds,
+          minY: Math.min(geometry.bounds.minY, gradientCurtain.bounds.minY),
+        });
+        const roadMarkings = createRideRoadMarkings(
+          geometry.routePoints,
+          geometry.roadHalfWidth,
+          geometry.projection.sceneUnitsPerMeter,
+        );
+        routeRenderer.setRoute(geometry, gradientCurtain, roadMarkings);
+        routeRenderer.setTerrainVisible(model().terrainVisible);
+        hoverOverlay.setRoute(geometry);
+        rideRenderer?.setRoute(geometry);
+        if (fitCamera) {
+          fitCameraToBounds(camera, canvas, cameraBounds);
+          fittedCamera = captureCamera();
+        } else {
+          updateRideCamera();
+        }
+      };
       activeTerrainLoader = createTerrainDemLoader(geometry, requestController.signal);
+      setDisplayedTrack(track, true);
       renderLandscape(null, activeTerrainFeatures, 65, true);
       const initialMapZoom = currentTerrainView()?.zoom ?? 8;
       const getGridSizeAtZoom = (mapZoom: number): number =>
@@ -601,6 +681,46 @@ const initializeViewer = async (): Promise<void> => {
           true,
           false,
         );
+      };
+      loadFullRouteDem = (): void => {
+        if (fullRouteDemLoadPending || fullRouteDemLoadAttempted || activeTerrainLoader === null) return;
+        fullRouteDemLoadPending = true;
+        const loader = activeTerrainLoader;
+        void loader(15).then((terrainDem) => {
+          if (requestId !== terrainRequestId) return;
+          fullRouteDemLoadPending = false;
+          fullRouteDemLoadAttempted = true;
+          demSmoothingDataReady = true;
+          bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
+          elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(bestTerrainDem)}`;
+          if (model().trackSmoothingOptions.useDemElevations) {
+            dispatch({ type: "RefreshTrackSmoothing" });
+          } else {
+            renderLandscape(
+              bestTerrainDem,
+              activeTerrainFeatures,
+              getGridSizeAtZoom(currentTerrainView()?.zoom ?? terrainDem.zoom),
+              true,
+            );
+          }
+        }).catch(() => {
+          if (requestId !== terrainRequestId) return;
+          fullRouteDemLoadPending = false;
+          fullRouteDemLoadAttempted = true;
+          demSmoothingDataReady = true;
+          demSmoothingUnavailable = true;
+          dispatch({ type: "SetStatus", message: "Full-route DEM unavailable; retaining GPX elevations where samples are missing." });
+        });
+      };
+      renderSmoothedTrack = (processedTrack): void => {
+        setDisplayedTrack(processedTrack, false);
+        renderLandscape(
+          bestTerrainDem,
+          activeTerrainFeatures,
+          getGridSizeAtZoom(currentTerrainView()?.zoom ?? initialMapZoom),
+          false,
+        );
+        updateTerrainForZoom();
       };
       const getTerrainCoverageKey = (coverage: ReturnType<typeof getTerrainTileCoverage>, view: TerrainView): string =>
         `${coverage.zoom}:${coverage.minX}:${coverage.maxX}:${coverage.minY}:${coverage.maxY}:${JSON.stringify(getLidarPatchBounds(coverage, view))}`;
@@ -655,12 +775,16 @@ const initializeViewer = async (): Promise<void> => {
 
             bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
             elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(terrainDem)}`;
-            renderLandscape(
-              bestTerrainDem,
-              activeTerrainFeatures,
-              getGridSizeAtZoom(currentTerrainView()?.zoom ?? terrainDem.zoom),
-              true,
-            );
+            if (model().trackSmoothingOptions.useDemElevations) {
+              dispatch({ type: "RefreshTrackSmoothing" });
+            } else {
+              renderLandscape(
+                bestTerrainDem,
+                activeTerrainFeatures,
+                getGridSizeAtZoom(currentTerrainView()?.zoom ?? terrainDem.zoom),
+                true,
+              );
+            }
             dispatch({ type: "SetStatus", message: `Terrain updated with elevation tiles at zoom ${terrainDem.zoom}.` });
           }).catch(() => {
             if (requestId === terrainRequestId && bestTerrainDem === null) {
@@ -681,13 +805,23 @@ const initializeViewer = async (): Promise<void> => {
           return;
         }
         activeTerrainFeatures = features;
-        renderLandscape(
-          bestTerrainDem,
-          features,
-          getGridSizeAtZoom(currentTerrainView()?.zoom ?? initialMapZoom),
-          true,
-        );
-      }).catch(() => {});
+        roadSmoothingDataReady = true;
+        if (model().trackSmoothingOptions.alignToRoads) {
+          dispatch({ type: "RefreshTrackSmoothing" });
+        } else {
+          renderLandscape(
+            bestTerrainDem,
+            features,
+            getGridSizeAtZoom(currentTerrainView()?.zoom ?? initialMapZoom),
+            true,
+          );
+        }
+      }).catch(() => {
+        if (requestId === terrainRequestId) {
+          roadSmoothingDataReady = true;
+          if (model().trackSmoothingOptions.alignToRoads) dispatch({ type: "RefreshTrackSmoothing" });
+        }
+      });
       updateTerrainForZoom();
 
     };
@@ -708,7 +842,12 @@ const initializeViewer = async (): Promise<void> => {
               return;
             }
             try {
-              send({ type: "TrackParsed", requestId: effect.requestId, track: parseGpx(xml) });
+              send({
+                type: "TrackParsed",
+                requestId: effect.requestId,
+                track: parseGpx(xml),
+                fileName: effect.file.name,
+              });
             } catch (error) {
               send({
                 type: "TrackReadFailed",
@@ -718,6 +857,25 @@ const initializeViewer = async (): Promise<void> => {
             }
           })();
           break;
+        case "DownloadTrack":
+          try {
+            const blob = new Blob([serializeGpx(effect.track)], { type: "application/gpx+xml;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement("a");
+            anchor.href = url;
+            anchor.download = createTimestampedGpxFilename(effect.sourceFileName, new Date());
+            document.body.append(anchor);
+            anchor.click();
+            anchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          } catch (error) {
+            send({
+              type: "SetStatus",
+              message: error instanceof Error ? error.message : "Unable to download the processed GPX route.",
+              isError: true,
+            });
+          }
+          break;
         case "RenderTrack":
           try {
             renderTrack(effect.track);
@@ -726,6 +884,61 @@ const initializeViewer = async (): Promise<void> => {
               type: "TrackRenderFailed",
               requestId: effect.requestId,
               message: error instanceof Error ? error.message : "Unable to render this GPX route.",
+            });
+          }
+          break;
+        case "ComputeTrackSmoothing":
+          if (smoothingComputeTimer !== null) window.clearTimeout(smoothingComputeTimer);
+          smoothingComputeTimer = window.setTimeout(() => {
+            smoothingComputeTimer = null;
+            const currentModel = model();
+            if (currentModel.track !== effect.track ||
+              currentModel.trackRequestId !== effect.requestId ||
+              JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options)
+            ) return;
+            try {
+              if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
+              if (effect.options.useDemElevations) loadFullRouteDem();
+              const track = smoothTrack(effect.track, effect.options, {
+                projection: activeGeometry.projection,
+                roads: activeTerrainFeatures.roads,
+                ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
+              });
+              send({
+                type: "TrackSmoothingComputed",
+                requestId: effect.requestId,
+                sourceTrack: effect.track,
+                options: effect.options,
+                track,
+              });
+            } catch (error) {
+              send({
+                type: "TrackSmoothingFailed",
+                requestId: effect.requestId,
+                sourceTrack: effect.track,
+                options: effect.options,
+                message: error instanceof Error ? error.message : "Unable to update the route.",
+              });
+            }
+          }, 32);
+          break;
+        case "RenderSmoothedTrack":
+          try {
+            renderSmoothedTrack(effect.track);
+            send({
+              type: "TrackSmoothingRendered",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              options: effect.options,
+              track: effect.track,
+            });
+          } catch (error) {
+            send({
+              type: "TrackSmoothingFailed",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              options: effect.options,
+              message: error instanceof Error ? error.message : "Unable to render the updated route.",
             });
           }
           break;
@@ -781,6 +994,16 @@ const initializeViewer = async (): Promise<void> => {
       }
       fileInput.value = "";
     });
+    trackSmoothingControls.forEach((control) => {
+      const option = control.dataset.smoothingOption as TrackSmoothingOption | undefined;
+      if (option === undefined) return;
+      control.addEventListener("change", () => dispatch({
+        type: "TrackSmoothingOptionChanged",
+        option,
+        enabled: control.checked,
+      }));
+    });
+    downloadTrackButton.addEventListener("click", () => dispatch({ type: "DownloadTrackRequested" }));
     viewer.addEventListener("dragover", (event: DragEvent) => {
       event.preventDefault();
       dispatch({ type: "FileDragChanged", isDragging: true });

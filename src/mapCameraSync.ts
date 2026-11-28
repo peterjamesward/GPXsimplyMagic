@@ -19,6 +19,12 @@ export type MapCameraView = Readonly<{
 
 type ViewportSize = Readonly<{ width: number; height: number }>;
 
+export const getCameraSyncViewport = (
+  activeView: "route" | "map" | "ride",
+  routeViewport: ViewportSize,
+  mapViewport: ViewportSize,
+): ViewportSize => activeView === "map" ? mapViewport : routeViewport;
+
 const metersPerDegree = 111_320;
 const earthCircumferenceMeters = 40_075_016.68557849;
 const mercatorTileSize = 512;

@@ -277,6 +277,34 @@ const clampRangeToBounds = (
   return [clampedMinimum, clampedMinimum + span];
 };
 
+export const preserveTrackProfileViewForRoute = (
+  state: TrackProfileViewState,
+  points: readonly TrackRoutePoint[],
+): TrackProfileViewState => {
+  if (points.length === 0) return state;
+  const updated = createTrackProfileViewState(points);
+  const oldFullDistanceSpan = state.maxDistanceLimitMeters - state.minDistanceLimitMeters;
+  const currentDistanceSpan = state.maxDistanceMeters - state.minDistanceMeters;
+  const newFullDistanceSpan = updated.maxDistanceLimitMeters - updated.minDistanceLimitMeters;
+  const isShowingFullRoute = currentDistanceSpan >= oldFullDistanceSpan - Math.max(0.1, oldFullDistanceSpan * 1e-6);
+  const distanceSpan = isShowingFullRoute ? newFullDistanceSpan : Math.min(currentDistanceSpan, newFullDistanceSpan);
+  const distanceCenter = (state.minDistanceMeters + state.maxDistanceMeters) / 2;
+  const [minDistanceMeters, maxDistanceMeters] = clampRangeToBounds(
+    distanceCenter - distanceSpan / 2,
+    distanceCenter + distanceSpan / 2,
+    updated.minDistanceLimitMeters,
+    updated.maxDistanceLimitMeters,
+  );
+  const visibleAltitudeRange = getVisibleAltitudeRange(points, minDistanceMeters, maxDistanceMeters);
+  const [minAltitudeMeters, maxAltitudeMeters] = clampRangeToBounds(
+    Math.min(state.minAltitudeMeters, visibleAltitudeRange?.[0] ?? state.minAltitudeMeters),
+    Math.max(state.maxAltitudeMeters, visibleAltitudeRange?.[1] ?? state.maxAltitudeMeters),
+    updated.minAltitudeLimitMeters,
+    updated.maxAltitudeLimitMeters,
+  );
+  return Object.freeze({ ...updated, minDistanceMeters, maxDistanceMeters, minAltitudeMeters, maxAltitudeMeters });
+};
+
 export const zoomTrackProfileView = (
   state: TrackProfileViewState,
   points: readonly TrackRoutePoint[],

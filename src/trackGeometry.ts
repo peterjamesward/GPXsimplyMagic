@@ -86,7 +86,10 @@ const subtract = (left: Point3, right: Point3): Point3 => ({
 
 const dot = (left: Point3, right: Point3): number => left.x * right.x + left.y * right.y + left.z * right.z;
 
-export const createTrackMeshData = (points: readonly TrackPoint[]): TrackMeshData => {
+export const createTrackMeshData = (
+  points: readonly TrackPoint[],
+  projectionAnchor?: TrackProjection,
+): TrackMeshData => {
   if (points.length < 2) {
     throw new Error("At least two track points are required to create route geometry.");
   }
@@ -124,17 +127,20 @@ export const createTrackMeshData = (points: readonly TrackPoint[]): TrackMeshDat
   const scale = 12 / Math.max(horizontalSpan, elevationSpan * 2, 1);
   const centerX = (minX + maxX) / 2;
   const centerZ = (minZ + maxZ) / 2;
-  const projection = Object.freeze({
+  const projection = projectionAnchor ?? Object.freeze({
     centerLatitude: meanLatitude + centerZ / 111_320,
     centerLongitude: meanLongitude + centerX / (longitudeScale * 111_320),
     longitudeScale,
     sceneUnitsPerMeter: scale,
   });
-  const route = projected.map((point): Point3 => ({
-    x: (point.x - centerX) * scale,
-    y: 0.12 + (point.y - minElevation) * scale * 2,
-    z: (point.z - centerZ) * scale,
-  }));
+  const route = points.map((point): Point3 => {
+    const longitudeDelta = ((point.longitude - projection.centerLongitude + 540) % 360) - 180;
+    return {
+      x: longitudeDelta * projection.longitudeScale * 111_320 * projection.sceneUnitsPerMeter,
+      y: 0.12 + (point.elevationMeters - minElevation) * projection.sceneUnitsPerMeter * 2,
+      z: (point.latitude - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
+    };
+  });
   const routePoints = route.reduce<TrackRoutePoint[]>((result, position, index) => {
     const previous = points[index - 1];
     const point = points[index];
@@ -155,7 +161,7 @@ export const createTrackMeshData = (points: readonly TrackPoint[]): TrackMeshDat
   }, []);
 
   const halfWidthMeters = 3;
-  const halfWidth = halfWidthMeters * scale;
+  const halfWidth = halfWidthMeters * projection.sceneUnitsPerMeter;
   const topSurface = createMutableMeshPart();
 
   const appendQuad = (

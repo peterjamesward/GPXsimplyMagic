@@ -8,6 +8,11 @@ import {
   setRidePlaybackSpeed,
   type RidePlaybackState,
 } from "./ridePlayback";
+import {
+  defaultTrackSmoothingOptions,
+  type TrackSmoothingOption,
+  type TrackSmoothingOptions,
+} from "./trackSmoothing";
 
 export type ViewMode = "route" | "map" | "ride";
 
@@ -19,6 +24,10 @@ export type AppStatus = Readonly<{
 export type AppModel = Readonly<{
   activeView: ViewMode;
   track: Track | null;
+  trackFileName: string | null;
+  processedTrack: Track | null;
+  trackSmoothingOptions: TrackSmoothingOptions;
+  isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
   isLoadingTrack: boolean;
   trackRequestId: number;
@@ -31,7 +40,13 @@ export type AppModel = Readonly<{
 
 export type AppMessage =
   | Readonly<{ type: "OpenTrackRequested"; file: File }>
-  | Readonly<{ type: "TrackParsed"; requestId: number; track: Track }>
+  | Readonly<{ type: "TrackParsed"; requestId: number; track: Track; fileName: string }>
+  | Readonly<{ type: "DownloadTrackRequested" }>
+  | Readonly<{ type: "TrackSmoothingOptionChanged"; option: TrackSmoothingOption; enabled: boolean }>
+  | Readonly<{ type: "RefreshTrackSmoothing" }>
+  | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track }>
+  | Readonly<{ type: "TrackSmoothingRendered"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track }>
+  | Readonly<{ type: "TrackSmoothingFailed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; message: string }>
   | Readonly<{ type: "TrackReadFailed"; requestId: number; message: string }>
   | Readonly<{ type: "TrackRenderFailed"; requestId: number; message: string }>
   | Readonly<{ type: "SelectView"; view: ViewMode }>
@@ -49,6 +64,9 @@ export type AppMessage =
 export type AppEffect =
   | Readonly<{ type: "ReadTrackFile"; file: File; requestId: number }>
   | Readonly<{ type: "RenderTrack"; track: Track; requestId: number }>
+  | Readonly<{ type: "DownloadTrack"; track: Track; sourceFileName: string }>
+  | Readonly<{ type: "ComputeTrackSmoothing"; track: Track; requestId: number; options: TrackSmoothingOptions }>
+  | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions }>
   | Readonly<{ type: "ActivateView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
   | Readonly<{ type: "SetRidePaused"; paused: boolean }>
@@ -64,6 +82,10 @@ export type AppUpdate = Readonly<{
 export const createAppModel = (terrainVisible = true): AppModel => Object.freeze({
   activeView: "route",
   track: null,
+  trackFileName: null,
+  processedTrack: null,
+  trackSmoothingOptions: defaultTrackSmoothingOptions,
+  isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
   isLoadingTrack: false,
   trackRequestId: 0,
@@ -83,6 +105,14 @@ const updated = (model: AppModel, effects: readonly AppEffect[] = []): AppUpdate
 
 const status = (message: string, isError = false): AppStatus => Object.freeze({ message, isError });
 
+const hasTrackSmoothingOptions = (options: TrackSmoothingOptions): boolean => Object.values(options).some(Boolean);
+
+const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
+  left.alignToRoads === right.alignToRoads &&
+  left.useDemElevations === right.useDemElevations &&
+  left.minimumTurnRadius === right.minimumTurnRadius &&
+  left.smoothGradient === right.smoothGradient;
+
 export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
   switch (message.type) {
     case "OpenTrackRequested": {
@@ -91,6 +121,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         ...model,
         trackRequestId: requestId,
         isLoadingTrack: true,
+        isTrackSmoothingPending: false,
         status: status(`Reading ${message.file.name}…`),
       }, [{ type: "ReadTrackFile", file: message.file, requestId }]);
     }
@@ -103,17 +134,109 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({
         ...model,
         track: message.track,
+        trackFileName: message.fileName,
+        processedTrack: message.track,
+        isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
         totalDistanceMeters,
         isLoadingTrack: false,
         playback,
         status: status("Route loaded. Showing GPX-conformed terrain while elevation and map features load…"),
       }, [
         { type: "RenderTrack", track: message.track, requestId: message.requestId },
+        ...(hasTrackSmoothingOptions(model.trackSmoothingOptions)
+          ? [{
+              type: "ComputeTrackSmoothing" as const,
+              track: message.track,
+              requestId: message.requestId,
+              options: model.trackSmoothingOptions,
+            }]
+          : []),
         { type: "ResetRideFrameClock" },
         { type: "SetRidePaused", paused: true },
         { type: "SetRideDistance", distanceMeters: 0 },
       ]);
     }
+    case "DownloadTrackRequested":
+      return model.track === null || model.processedTrack === null || model.trackFileName === null ||
+        model.isLoadingTrack || model.isTrackSmoothingPending
+        ? unchanged(model)
+        : updated(model, [{
+            type: "DownloadTrack",
+            track: model.processedTrack,
+            sourceFileName: model.trackFileName,
+          }]);
+    case "TrackSmoothingOptionChanged": {
+      if (model.trackSmoothingOptions[message.option] === message.enabled) return unchanged(model);
+      const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, [message.option]: message.enabled });
+      return updated({
+        ...model,
+        trackSmoothingOptions,
+        isTrackSmoothingPending: model.track !== null,
+      }, model.track === null ? [] : [{
+        type: "ComputeTrackSmoothing",
+        track: model.track,
+        requestId: model.trackRequestId,
+        options: trackSmoothingOptions,
+      }]);
+    }
+    case "RefreshTrackSmoothing":
+      return model.track === null || !hasTrackSmoothingOptions(model.trackSmoothingOptions)
+        ? unchanged(model)
+        : updated({ ...model, isTrackSmoothingPending: true }, [{
+            type: "ComputeTrackSmoothing",
+            track: model.track,
+            requestId: model.trackRequestId,
+            options: model.trackSmoothingOptions,
+          }]);
+    case "TrackSmoothingComputed": {
+      if (
+        message.requestId !== model.trackRequestId ||
+        message.sourceTrack !== model.track ||
+        !areTrackSmoothingOptionsEqual(message.options, model.trackSmoothingOptions)
+      ) {
+        return unchanged(model);
+      }
+      const totalDistanceMeters = getTrackSummary(message.track.points).distanceKm * 1000;
+      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
+      const effects: AppEffect[] = [{
+        type: "RenderSmoothedTrack",
+        track: message.track,
+        requestId: message.requestId,
+        sourceTrack: message.sourceTrack,
+        options: message.options,
+      }];
+      if (playback.distanceMeters !== model.playback.distanceMeters) {
+        effects.push({ type: "SetRideDistance", distanceMeters: playback.distanceMeters });
+      }
+      return updated({
+        ...model,
+        totalDistanceMeters,
+        playback,
+      }, effects);
+    }
+    case "TrackSmoothingRendered":
+      return message.requestId !== model.trackRequestId ||
+        message.sourceTrack !== model.track ||
+        !areTrackSmoothingOptionsEqual(message.options, model.trackSmoothingOptions)
+        ? unchanged(model)
+        : updated({
+            ...model,
+            processedTrack: message.track,
+            isTrackSmoothingPending: false,
+            status: status(hasTrackSmoothingOptions(model.trackSmoothingOptions)
+              ? "Course corrections applied across all views."
+              : "Showing the imported GPX."),
+          });
+    case "TrackSmoothingFailed":
+      return message.requestId !== model.trackRequestId ||
+        message.sourceTrack !== model.track ||
+        !areTrackSmoothingOptionsEqual(message.options, model.trackSmoothingOptions)
+        ? unchanged(model)
+        : updated({
+            ...model,
+            isTrackSmoothingPending: false,
+            status: status(message.message, true),
+          });
     case "TrackReadFailed":
       if (message.requestId !== model.trackRequestId) {
         return unchanged(model);
@@ -121,6 +244,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({
         ...model,
         isLoadingTrack: false,
+        isTrackSmoothingPending: false,
         status: status(message.message, true),
       });
     case "TrackRenderFailed":
@@ -131,6 +255,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         ...model,
         status: status(message.message, true),
         viewerError: message.message,
+        isTrackSmoothingPending: false,
       });
     case "SelectView":
       if (message.view === model.activeView) {

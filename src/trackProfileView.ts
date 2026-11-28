@@ -8,6 +8,7 @@ import {
   getTrackProfilePointAtDistance,
   getTrackProfilePointAtPosition,
   getTrackProfileScreenPoint,
+  preserveTrackProfileViewForRoute,
   panTrackProfileView,
   zoomTrackProfileView,
   type TrackProfilePlotBounds,
@@ -23,7 +24,7 @@ export const createTrackProfileView = (
   onHover: (hover: ProfileHover | null) => void,
   onFocus: (pointIndex: number, metersPerPixel?: number) => void,
 ): Readonly<{
-  setRoute: (points: readonly TrackRoutePoint[]) => void;
+  setRoute: (points: readonly TrackRoutePoint[], preserveView?: boolean) => void;
   focusOnPoint: (pointIndex: number, metersPerPixel: number) => void;
   setRiderDistance: (distanceMeters: number | null) => void;
   refresh: () => void;
@@ -367,9 +368,13 @@ export const createTrackProfileView = (
   draw();
 
   return Object.freeze({
-    setRoute: (points: readonly TrackRoutePoint[]): void => {
+    setRoute: (points: readonly TrackRoutePoint[], preserveView = false): void => {
       routePoints = points;
-      viewState = points.length === 0 ? null : createTrackProfileViewState(points);
+      viewState = points.length === 0
+        ? null
+        : viewState === null || !preserveView
+          ? createTrackProfileViewState(points)
+          : preserveTrackProfileViewForRoute(viewState, points);
       hover = null;
       riderDistanceMeters = null;
       onHover(null);

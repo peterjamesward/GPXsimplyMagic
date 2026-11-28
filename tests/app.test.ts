@@ -16,17 +16,17 @@ const file = Object.assign(new Blob(["<gpx />"]), { name: "route.gpx" }) as File
 const loadTrack = (model = createAppModel()) => {
   const requested = updateApp(model, { type: "OpenTrackRequested", file });
   const requestId = requested.model.trackRequestId;
-  return updateApp(requested.model, { type: "TrackParsed", requestId, track });
+  return updateApp(requested.model, { type: "TrackParsed", requestId, track, fileName: file.name });
 };
 
 describe("Elm-style application state", () => {
   it("keeps route loading and rendering as explicit, latest-request effects", () => {
     const first = updateApp(createAppModel(), { type: "OpenTrackRequested", file });
     const second = updateApp(first.model, { type: "OpenTrackRequested", file });
-    const stale = updateApp(second.model, { type: "TrackParsed", requestId: 1, track });
+    const stale = updateApp(second.model, { type: "TrackParsed", requestId: 1, track, fileName: file.name });
     expect(stale.model).toBe(second.model);
 
-    const loaded = updateApp(second.model, { type: "TrackParsed", requestId: 2, track });
+    const loaded = updateApp(second.model, { type: "TrackParsed", requestId: 2, track, fileName: file.name });
     expect(loaded.model.track).toBe(track);
     expect(loaded.model.isLoadingTrack).toBe(false);
     expect(loaded.model.totalDistanceMeters).toBeGreaterThan(50);
@@ -73,6 +73,97 @@ describe("Elm-style application state", () => {
     expect(focusedWhilePlaying.model.playback.distanceMeters).toBe(12);
     expect(focusedWhilePlaying.model.playback.isPlaying).toBe(true);
     expect(focusedWhilePlaying.effects).toContainEqual({ type: "SetRideDistance", distanceMeters: 12 });
+  });
+
+  it("recomputes options from the source GPX and ignores stale smoothing results", () => {
+    expect(viewApp(createAppModel()).trackSmoothingDisabled).toBe(true);
+    const loaded = loadTrack();
+    expect(viewApp(loaded.model).trackSmoothingDisabled).toBe(false);
+    expect(viewApp(loaded.model).trackSmoothingPending).toBe(false);
+    const enabled = updateApp(loaded.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "smoothGradient",
+      enabled: true,
+    });
+    expect(viewApp(enabled.model).trackSmoothingPending).toBe(true);
+    expect(enabled.effects).toEqual([{
+      type: "ComputeTrackSmoothing",
+      track,
+      requestId: loaded.model.trackRequestId,
+      options: { ...loaded.model.trackSmoothingOptions, smoothGradient: true },
+    }]);
+
+    const stale = updateApp(enabled.model, {
+      type: "TrackSmoothingComputed",
+      requestId: loaded.model.trackRequestId - 1,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      track,
+    });
+    expect(stale.model).toBe(enabled.model);
+
+    const disabled = updateApp(enabled.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "smoothGradient",
+      enabled: false,
+    });
+    const staleOptions = updateApp(disabled.model, {
+      type: "TrackSmoothingComputed",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      track,
+    });
+    expect(staleOptions.model).toBe(disabled.model);
+
+    const processedTrack: Track = Object.freeze({
+      ...track,
+      points: Object.freeze(track.points.map((point) => Object.freeze({ ...point, elevationMeters: 99 }))),
+    });
+    const applied = updateApp(enabled.model, {
+      type: "TrackSmoothingComputed",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      track: processedTrack,
+    });
+    expect(applied.model.processedTrack).toBe(track);
+    expect(applied.model.track?.points[0].elevationMeters).toBe(10);
+    expect(viewApp(applied.model).trackSmoothingPending).toBe(true);
+    expect(applied.effects).toContainEqual({
+      type: "RenderSmoothedTrack",
+      track: processedTrack,
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+    });
+    const rendered = updateApp(applied.model, {
+      type: "TrackSmoothingRendered",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      track: processedTrack,
+    });
+    expect(rendered.model.processedTrack).toBe(processedTrack);
+    expect(viewApp(rendered.model).trackSmoothingPending).toBe(false);
+    expect(viewApp(applied.model).trackSmoothingOptions.smoothGradient).toBe(true);
+  });
+
+  it("downloads the processed route with its original filename only when updates are complete", () => {
+    const loaded = loadTrack().model;
+    const processedTrack: Track = Object.freeze({ ...track, name: "Smoothed route" });
+    const ready = Object.freeze({ ...loaded, processedTrack });
+
+    expect(viewApp(createAppModel()).downloadDisabled).toBe(true);
+    expect(updateApp(Object.freeze({ ...ready, isTrackSmoothingPending: true }), {
+      type: "DownloadTrackRequested",
+    }).effects).toEqual([]);
+    expect(updateApp(ready, { type: "DownloadTrackRequested" }).effects).toEqual([{
+      type: "DownloadTrack",
+      track: processedTrack,
+      sourceFileName: file.name,
+    }]);
+    expect(viewApp(ready).downloadDisabled).toBe(false);
   });
 
   it("routes each Ride button click through one app dispatch", () => {
