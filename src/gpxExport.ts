@@ -15,7 +15,7 @@ export const createTimestampedGpxFilename = (sourceFileName: string, date: Date)
     .replace(/[<>:"|?*\u0000-\u001f]/g, "-")
     .trim();
   const baseName = sourceBaseName === undefined || sourceBaseName === "" ? "route" : sourceBaseName;
-  const timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const timestamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
 
   return `${baseName}-${timestamp}.gpx`;
 };

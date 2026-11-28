@@ -66,6 +66,10 @@ button, input { font: inherit; }
 }
 
 .brand-light { margin-left: 1px; color: #91a29c; font-weight: 500; }
+.coffee-button { min-height: 36px; padding: 0 12px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid #ffdd00; border-radius: 7px; background: #ffdd00; color: #171717; font-size: 12px; font-weight: 700; text-decoration: none; transition: background 150ms ease, transform 150ms ease; }
+.coffee-button:hover { background: #ffe84d; transform: translateY(-1px); }
+.coffee-button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.coffee-button-icon { font-size: 15px; }
 .topbar-route-title {
   position: absolute;
   left: 50%;
@@ -238,6 +242,8 @@ button, input { font: inherit; }
   .brand { gap: 7px; font-size: 13px; }
   .brand-mark { width: 24px; height: 24px; }
   .brand-light { display: none; }
+  .coffee-button { width: 36px; min-height: 36px; padding: 0; }
+  .coffee-button-label { display: none; }
   .topbar-route-title { width: 32vw; font-size: 13px; }
   .open-button { min-height: 34px; padding: 0 10px; font-size: 11px; }
   .workspace { height: calc(100vh - 64px); min-height: 420px; padding: 10px 12px 12px; flex-direction: column; }

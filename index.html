@@ -15,6 +15,10 @@
           <span>GPX<span class="brand-light">simplyMagic</span></span>
         </a>
         <h1 id="viewer-route-title" class="topbar-route-title">No route loaded</h1>
+        <a class="coffee-button" href="https://www.buymeacoffee.com/Peterward" target="_blank" rel="noopener noreferrer" aria-label="Buy me a coffee" title="Buy me a coffee">
+          <span class="coffee-button-icon" aria-hidden="true">☕</span>
+          <span class="coffee-button-label">Buy me a coffee</span>
+        </a>
       </header>
 
       <main class="workspace">
@@ -32,8 +36,8 @@
             </label>
             <label class="smoothing-option" for="smooth-dem-elevations">
               <input id="smooth-dem-elevations" type="checkbox" data-smoothing-option="useDemElevations" disabled />
-              <span class="smoothing-option-copy"><strong>Use DEM elevations</strong><small>Interpolate gaps along the route</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about DEM elevations" title="Replaces GPX heights with available terrain elevation samples. Short data gaps are interpolated; uncovered endpoints and large gaps keep their GPX heights.">i</span>
+              <span class="smoothing-option-copy"><strong>Use digital height data</strong><small>Interpolate gaps along the route</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about digital height data" title="Uses LiDAR elevation data where available, then AWS Terrarium as fallback. Short data gaps are interpolated; uncovered endpoints and large gaps keep their GPX heights.">i</span>
             </label>
             <label class="smoothing-option" for="smooth-turn-radius">
               <input id="smooth-turn-radius" type="checkbox" data-smoothing-option="minimumTurnRadius" disabled />

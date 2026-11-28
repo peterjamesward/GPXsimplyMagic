@@ -15,7 +15,7 @@ const track: Track = Object.freeze({
 describe("GPX export", () => {
   it("creates a timestamped filename from the source name", () => {
     expect(createTimestampedGpxFilename("morning-route.GPX", new Date(2026, 10, 28, 17, 53, 4)))
-      .toBe("morning-route-2026-11-28-17:53:04.gpx");
+      .toBe("morning-route-2026-11-28-175304.gpx");
   });
 
   it("serializes the processed points as escaped GPX 1.1 XML", () => {
