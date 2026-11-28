@@ -163,6 +163,78 @@ describe("OpenStreetMap route features", () => {
     expect(features.buildings[0].heightMeters).toBe(12);
   });
 
+  it("preserves OSM inner rings for land-use lookup and building courtyard geometry", () => {
+    const outer = box(100);
+    const inner = box(20);
+    const buildingOuter = box(100, 400);
+    const buildingInner = box(20, 400);
+    const features = parseOpenStreetMapFeatures({
+      elements: [{
+        type: "relation",
+        id: 20,
+        tags: { type: "multipolygon", natural: "water" },
+        members: [{ role: "outer", geometry: outer }, { role: "inner", geometry: inner }],
+      }, {
+        type: "relation",
+        id: 21,
+        tags: { type: "multipolygon", building: "yes" },
+        members: [{ role: "outer", geometry: buildingOuter }, { role: "inner", geometry: buildingInner }],
+      }],
+    }, geometry);
+    const landUse = createLandUseSpatialIndex(features.areas, features.buildings);
+    const terrain = createTerrainMeshData(geometry, () => 100, 9);
+    const scenery = createTerrainScenery(terrain, geometry, 7, features, landUse);
+    const innerHole = features.buildings[0].holes?.[0] ?? [];
+    const area = (ring: readonly { x: number; z: number }[]): number => Math.abs(ring.reduce((sum, point, index) => {
+      const next = ring[(index + 1) % ring.length];
+      return sum + point.x * next.z - next.x * point.z;
+    }, 0)) / 2;
+    const roofArea = scenery.buildingRoofs.indices.reduce((sum, _vertex, index, indices) => {
+      if (index % 3 !== 0) return sum;
+      const [first, second, third] = indices.slice(index, index + 3).map((vertexIndex) => ({
+        x: scenery.buildingRoofs.positions[vertexIndex * 3],
+        z: scenery.buildingRoofs.positions[vertexIndex * 3 + 2],
+      }));
+      return sum + area([first, second, third]);
+    }, 0);
+
+    expect(features.areas[0].holes).toHaveLength(1);
+    expect(landUse.getCategoryAt(0, 0)).toBeNull();
+    expect(getLandUseCategoryAt(0, 0, features.areas)).toBeNull();
+    expect(landUse.getCategoryAt(50 * geometry.projection.sceneUnitsPerMeter, 0)).toBe("water");
+    expect(innerHole).toHaveLength(5);
+    expect(scenery.buildingWalls.indices).toHaveLength(48);
+    expect(roofArea).toBeCloseTo(area(features.buildings[0].points) - area(innerHole), 8);
+  });
+
+  it("associates inner rings correctly when an OSM multipolygon crosses the date line", () => {
+    const dateLineGeometry = createTrackMeshData([
+      { latitude: 0, longitude: 179.99, elevationMeters: 10 },
+      { latitude: 0, longitude: -179.99, elevationMeters: 10 },
+    ]);
+    const ring = (latitudeOffset: number, longitudeOffset: number) => [
+      { lat: -latitudeOffset, lon: 180 - longitudeOffset },
+      { lat: -latitudeOffset, lon: -180 + longitudeOffset },
+      { lat: latitudeOffset, lon: -180 + longitudeOffset },
+      { lat: latitudeOffset, lon: 180 - longitudeOffset },
+      { lat: -latitudeOffset, lon: 180 - longitudeOffset },
+    ];
+    const features = parseOpenStreetMapFeatures({
+      elements: [{
+        type: "relation",
+        id: 22,
+        tags: { type: "multipolygon", natural: "water" },
+        members: [
+          { role: "outer", geometry: ring(0.01, 0.1) },
+          { role: "inner", geometry: ring(0.002, 0.02) },
+        ],
+      }],
+    }, dateLineGeometry);
+
+    expect(features.areas[0].holes).toHaveLength(1);
+    expect(getLandUseCategoryAt(0, 0, features.areas)).toBeNull();
+  });
+
   it("classifies a mapped area at a scene point and returns its style color", () => {
     const features = parseOpenStreetMapFeatures({
       elements: [{ type: "way", id: 4, tags: { landuse: "residential" }, geometry: box(80) }],

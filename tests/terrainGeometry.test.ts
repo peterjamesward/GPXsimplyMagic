@@ -9,6 +9,7 @@ import {
   type TerrainDemData,
 } from "../src/terrainDem";
 import { createTerrainChunkMeshData, createTerrainHeightSampler, createTerrainMeshData } from "../src/terrainGeometry";
+import { createRouteConstraintIndex } from "../src/routeConstraints";
 import { createTerrainScenery } from "../src/terrainScenery";
 import { readRasterElevation, readSparseRasterElevation } from "../src/rasterInterpolation";
 import type { TrackPoint } from "../src/gpx";
@@ -205,6 +206,27 @@ describe("terrain geometry", () => {
     );
     expect(chunk.positions.length).toBe(chunk.normals.length);
     expect(chunk.indices.length).toBe(32 * 32 * 6);
+  });
+
+  it("reuses a supplied route-constraint index without changing terrain samples", () => {
+    const geometry = createTrackMeshData(points);
+    const routeIndex = createRouteConstraintIndex(geometry.routePoints);
+    const center = geometry.routePoints[1];
+    const bounds = {
+      minX: center.x - 20,
+      maxX: center.x + 20,
+      minZ: center.z - 20,
+      maxZ: center.z + 20,
+    };
+    const indexed = createTerrainChunkMeshData(geometry, () => 800, bounds, 9, undefined, 0, routeIndex);
+    const independentlyIndexed = createTerrainChunkMeshData(geometry, () => 800, bounds, 9, undefined, 0);
+
+    expect(indexed.positions).toEqual(independentlyIndexed.positions);
+    expect(indexed.indices).toEqual(independentlyIndexed.indices);
+    expect(indexed.sampleHeightAt(center.x, center.z)).toBeCloseTo(
+      independentlyIndexed.sampleHeightAt(center.x, center.z),
+      12,
+    );
   });
 
   it("keeps GPX road clearance identical across chunk LOD levels", () => {

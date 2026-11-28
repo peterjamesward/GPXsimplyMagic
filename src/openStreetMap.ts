@@ -1,5 +1,6 @@
 import { getTerrainAreaBounds } from "./terrainGeometry";
 import type { TrackMeshData } from "./trackGeometry";
+import { getElementPolygons, type GeographicPoint, type RawPolygonElement } from "./openStreetMapPolygons";
 
 export type LandUseCategory = "water" | "farmland" | "woodland" | "grassland" | "residential" | "industrial" | "bare";
 export type MapColor = readonly [number, number, number];
@@ -8,10 +9,12 @@ export type OpenStreetMapArea = Readonly<{
   category: LandUseCategory;
   treesAllowed: boolean;
   points: readonly MapPoint[];
+  holes?: readonly (readonly MapPoint[])[];
   bounds: Readonly<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
 }>;
 export type OpenStreetMapBuilding = Readonly<{
   points: readonly MapPoint[];
+  holes?: readonly (readonly MapPoint[])[];
   heightMeters: number | null;
   wallColor: MapColor;
   roofColor: MapColor;
@@ -29,14 +32,9 @@ export type OpenStreetMapFeatures = Readonly<{
 }>;
 export type GeographicBounds = Readonly<{ south: number; west: number; north: number; east: number }>;
 
-type GeographicPoint = Readonly<{ lat: number; lon: number }>;
-type RawMember = Readonly<{ role?: string; geometry?: readonly GeographicPoint[] }>;
-type RawElement = Readonly<{
-  type: string;
+type RawElement = Readonly<RawPolygonElement & {
   id: number;
   tags?: Readonly<Record<string, string>>;
-  geometry?: readonly GeographicPoint[];
-  members?: readonly RawMember[];
 }>;
 type LandUseStyle = Readonly<{ color: MapColor; priority: number }>;
 
@@ -114,55 +112,6 @@ export const createOpenStreetMapQuery = (bounds: GeographicBounds): string => {
   return `[out:json][timeout:20][maxsize:100000000];(way["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});relation["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});way["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});relation["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});way["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});relation["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});way["waterway"="riverbank"](${box});relation["waterway"="riverbank"](${box});way["building"]["building"!="no"](${box});relation["building"]["building"!="no"](${box});way["building:part"](${box});relation["building:part"](${box});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|track|road|cycleway|path|footway|pedestrian|bridleway)$"](${box}););out geom;`;
 };
 
-const isSamePoint = (left: GeographicPoint, right: GeographicPoint): boolean =>
-  Math.abs(left.lat - right.lat) < 1e-8 && Math.abs(left.lon - right.lon) < 1e-8;
-
-const closeRing = (points: readonly GeographicPoint[]): readonly GeographicPoint[] | null => {
-  if (points.length < 3) {
-    return null;
-  }
-  const closed = isSamePoint(points[0], points[points.length - 1]) ? [...points] : [...points, points[0]];
-  return closed.length >= 4 ? Object.freeze(closed) : null;
-};
-
-const stitchOuterRings = (members: readonly RawMember[]): readonly (readonly GeographicPoint[])[] => {
-  const segments = members
-    .filter((member) => member.role === "outer" && (member.geometry?.length ?? 0) >= 2)
-    .map((member) => [...(member.geometry ?? [])]);
-  const rings: (readonly GeographicPoint[])[] = [];
-
-  while (segments.length > 0) {
-    const chain = segments.shift() ?? [];
-    let attempts = segments.length + 1;
-    while (chain.length > 0 && !isSamePoint(chain[0], chain[chain.length - 1]) && attempts > 0) {
-      const end = chain[chain.length - 1];
-      const matchIndex = segments.findIndex((segment) =>
-        isSamePoint(end, segment[0]) || isSamePoint(end, segment[segment.length - 1]));
-      if (matchIndex === -1) {
-        break;
-      }
-      const [match] = segments.splice(matchIndex, 1);
-      const ordered = isSamePoint(end, match[0]) ? match : [...match].reverse();
-      chain.push(...ordered.slice(1));
-      attempts = segments.length + 1;
-    }
-    const ring = closeRing(chain);
-    if (ring !== null) {
-      rings.push(ring);
-    }
-  }
-
-  return Object.freeze(rings);
-};
-
-const getElementRings = (element: RawElement): readonly (readonly GeographicPoint[])[] => {
-  if (element.type === "way") {
-    const ring = closeRing(element.geometry ?? []);
-    return ring === null ? Object.freeze([]) : Object.freeze([ring]);
-  }
-  return stitchOuterRings(element.members ?? []);
-};
-
 const toScenePoint = (point: GeographicPoint, geometry: TrackMeshData): MapPoint => {
   const { projection } = geometry;
   const longitudeDelta = ((point.lon - projection.centerLongitude + 540) % 360) - 180;
@@ -235,7 +184,12 @@ const parseColor = (value: string | undefined, fallback: MapColor): MapColor => 
   ]);
 };
 
-const createArea = (category: LandUseCategory, treesAllowed: boolean, points: readonly MapPoint[]): OpenStreetMapArea => {
+const createArea = (
+  category: LandUseCategory,
+  treesAllowed: boolean,
+  points: readonly MapPoint[],
+  holes: readonly (readonly MapPoint[])[] = [],
+): OpenStreetMapArea => {
   const bounds = points.reduce((result, point) => ({
     minX: Math.min(result.minX, point.x),
     maxX: Math.max(result.maxX, point.x),
@@ -247,7 +201,7 @@ const createArea = (category: LandUseCategory, treesAllowed: boolean, points: re
     minZ: Number.POSITIVE_INFINITY,
     maxZ: Number.NEGATIVE_INFINITY,
   });
-  return Object.freeze({ category, treesAllowed, points, bounds: Object.freeze(bounds) });
+  return Object.freeze({ category, treesAllowed, points, holes, bounds: Object.freeze(bounds) });
 };
 
 const createRoad = (
@@ -294,16 +248,22 @@ const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData)
         tags.surface ?? tags["surface:middle"] ?? null,
       ));
     }
-    const rings = getElementRings(element);
+    const polygons = getElementPolygons(element);
     if (category !== null && !isBuilding) {
-      rings.forEach((ring) => {
-        areas.push(createArea(category, allowsTreeScenery(tags), Object.freeze(ring.map((point) => toScenePoint(point, geometry)))));
+      polygons.forEach(({ outer, holes }) => {
+        areas.push(createArea(
+          category,
+          allowsTreeScenery(tags),
+          Object.freeze(outer.map((point) => toScenePoint(point, geometry))),
+          Object.freeze(holes.map((hole) => Object.freeze(hole.map((point) => toScenePoint(point, geometry))))),
+        ));
       });
     }
     if (isBuilding) {
-      rings.forEach((ring) => {
+      polygons.forEach(({ outer, holes }) => {
         buildings.push(Object.freeze({
-          points: Object.freeze(ring.map((point) => toScenePoint(point, geometry))),
+          points: Object.freeze(outer.map((point) => toScenePoint(point, geometry))),
+          holes: Object.freeze(holes.map((hole) => Object.freeze(hole.map((point) => toScenePoint(point, geometry))))),
           heightMeters: getHeightMeters(tags),
           wallColor: parseColor(tags["building:colour"] ?? tags["building:color"] ?? tags["building:facade:colour"] ?? tags["building:facade:color"], defaultWallColor),
           roofColor: parseColor(tags["roof:colour"] ?? tags["roof:color"], defaultRoofColor),
@@ -380,6 +340,9 @@ const isPointInPolygon = (x: number, z: number, points: readonly MapPoint[]): bo
   return inside;
 };
 
+const isPointInArea = (x: number, z: number, area: OpenStreetMapArea): boolean =>
+  isPointInPolygon(x, z, area.points) && !(area.holes ?? []).some((hole) => isPointInPolygon(x, z, hole));
+
 export const getLandUseCategoryAt = (
   x: number,
   z: number,
@@ -393,7 +356,7 @@ export const getLandUseCategoryAt = (
       style.priority > selectedPriority &&
       x >= area.bounds.minX && x <= area.bounds.maxX &&
       z >= area.bounds.minZ && z <= area.bounds.maxZ &&
-      isPointInPolygon(x, z, area.points)
+      isPointInArea(x, z, area)
     ) {
       selectedCategory = area.category;
       selectedPriority = style.priority;
@@ -420,7 +383,7 @@ export const canPlaceProceduralTreeAt = (x: number, z: number, areas: readonly O
       priority > selectedPriority &&
       x >= area.bounds.minX && x <= area.bounds.maxX &&
       z >= area.bounds.minZ && z <= area.bounds.maxZ &&
-      isPointInPolygon(x, z, area.points)
+      isPointInArea(x, z, area)
     ) {
       selectedArea = area;
       selectedPriority = priority;
@@ -524,6 +487,7 @@ export const createLandUseSpatialIndex = (
       category: "industrial",
       treesAllowed: false,
       points: building.points,
+      holes: building.holes,
       bounds: Object.freeze(bounds),
     });
     return [Object.freeze({
@@ -556,7 +520,7 @@ export const createLandUseSpatialIndex = (
             priority > (selected?.priority ?? Number.NEGATIVE_INFINITY) ||
             (priority === selected?.priority && index < (selected?.index ?? Number.POSITIVE_INFINITY))
           ) {
-            if (isInsideBounds(x, z, area.bounds) && isPointInPolygon(x, z, area.points)) {
+            if (isInsideBounds(x, z, area.bounds) && isPointInArea(x, z, area)) {
               selected = { area, index, priority };
             }
           }

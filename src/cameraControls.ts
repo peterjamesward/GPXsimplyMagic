@@ -306,11 +306,13 @@ export const attachRouteCameraControls = (
   camera: RouteCamera,
   canvas: HTMLCanvasElement,
   pickRoad: RoutePointPicker,
+  onCameraChange: () => void = () => {},
 ): (() => void) => {
   const onWheel = (event: WheelEvent): void => {
     event.preventDefault();
     event.stopImmediatePropagation();
     zoomCameraAtPointer(camera, canvas, event.clientX, event.clientY, event.deltaY);
+    onCameraChange();
   };
   let activePointerId: number | null = null;
   let interaction: "pan" | "orbit" | null = null;
@@ -358,6 +360,7 @@ export const attachRouteCameraControls = (
     }
     lastX = event.clientX;
     lastY = event.clientY;
+    onCameraChange();
   };
   const onPointerUp = (event: PointerEvent): void => {
     if (event.pointerId === activePointerId) {

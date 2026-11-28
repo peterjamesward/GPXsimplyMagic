@@ -1,6 +1,7 @@
+import earcut from "earcut";
 import type { TrackMeshPart, TrackMeshData } from "./trackGeometry";
 import type { TerrainMeshData } from "./terrainGeometry";
-import { createRouteConstraintIndex } from "./routeConstraints";
+import { createRouteConstraintIndex, type RouteConstraintIndex } from "./routeConstraints";
 import { getBuildingGroundBaseY } from "./buildingGeometry";
 import {
   createLandUseSpatialIndex,
@@ -224,54 +225,6 @@ const signedArea = (points: readonly Placement[]): number => points.reduce((area
   return area + point.x * next.z - next.x * point.z;
 }, 0) / 2;
 
-const cross2d = (a: Placement, b: Placement, c: Placement): number =>
-  (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
-
-const isInsideTriangle = (point: Placement, a: Placement, b: Placement, c: Placement): boolean => {
-  const first = cross2d(a, b, point);
-  const second = cross2d(b, c, point);
-  const third = cross2d(c, a, point);
-  return first >= -1e-8 && second >= -1e-8 && third >= -1e-8;
-};
-
-const triangulatePolygon = (polygon: readonly Placement[]): readonly (readonly [number, number, number])[] => {
-  const orientation = signedArea(polygon) >= 0 ? 1 : -1;
-  const remaining = polygon.map((_point, index) => index);
-  const triangles: (readonly [number, number, number])[] = [];
-
-  while (remaining.length > 3) {
-    let clippedEar = false;
-    for (let cursor = 0; cursor < remaining.length; cursor += 1) {
-      const previous = remaining[(cursor + remaining.length - 1) % remaining.length];
-      const current = remaining[cursor];
-      const next = remaining[(cursor + 1) % remaining.length];
-      if (cross2d(polygon[previous], polygon[current], polygon[next]) * orientation <= 1e-8) {
-        continue;
-      }
-      const containsVertex = remaining.some((index) =>
-        index !== previous && index !== current && index !== next &&
-        isInsideTriangle(polygon[index], polygon[previous], polygon[current], polygon[next]));
-      if (containsVertex) {
-        continue;
-      }
-      triangles.push(orientation > 0 ? [previous, current, next] : [next, current, previous]);
-      remaining.splice(cursor, 1);
-      clippedEar = true;
-      break;
-    }
-    if (!clippedEar) {
-      return Object.freeze([]);
-    }
-  }
-
-  if (remaining.length === 3) {
-    triangles.push(orientation > 0
-      ? [remaining[0], remaining[1], remaining[2]]
-      : [remaining[2], remaining[1], remaining[0]]);
-  }
-  return Object.freeze(triangles);
-};
-
 const createMappedBuilding = (
   building: OpenStreetMapBuilding,
   terrain: TerrainMeshData,
@@ -279,34 +232,61 @@ const createMappedBuilding = (
   walls: MutableMeshPart,
   roofs: MutableMeshPart,
 ): void => {
-  const points = building.points.slice(0, -1).filter((point, index, polygon) => {
-    const previous = polygon[(index + polygon.length - 1) % polygon.length];
-    return Math.hypot(point.x - previous.x, point.z - previous.z) > 1e-7;
-  });
-  if (points.length < 3 || Math.abs(signedArea(points)) < 1e-6) {
+  const cleanRing = (ring: readonly Placement[]): readonly Placement[] => {
+    const points = ring.slice(0, -1).filter((point, index, polygon) => {
+      const previous = polygon[(index + polygon.length - 1) % polygon.length];
+      return Math.hypot(point.x - previous.x, point.z - previous.z) > 1e-7;
+    });
+    return points.length >= 3 && Math.abs(signedArea(points)) >= 1e-6 ? points : [];
+  };
+  const rings = [building.points, ...(building.holes ?? [])].map(cleanRing);
+  const points = rings[0];
+  if (points.length < 3) {
     return;
   }
+  const validHoles = rings.slice(1).filter((ring) => ring.length >= 3);
+  const validRings = [points, ...validHoles];
+  const polygon = validRings.flat();
+  const holeIndices: number[] = [];
+  let firstHoleVertex = points.length;
+  validHoles.forEach((hole) => {
+    holeIndices.push(firstHoleVertex);
+    firstHoleVertex += hole.length;
+  });
 
   const height = (building.heightMeters ?? 6) * scale;
-  const ground = points.map((point) => terrain.sampleHeightAt(point.x, point.z));
-  const baseVertices = points.map((point, index) => ({ x: point.x, y: getBuildingGroundBaseY(ground[index], scale), z: point.z }));
-  const roofVertices = points.map((point, index) => ({ x: point.x, y: ground[index] + height, z: point.z }));
-  const orientation = signedArea(points) >= 0 ? 1 : -1;
+  const ground = polygon.map((point) => terrain.sampleHeightAt(point.x, point.z));
+  const roofVertices = polygon.map((point, index) => ({ x: point.x, y: ground[index] + height, z: point.z }));
 
-  points.forEach((point, index) => {
-    const next = (index + 1) % points.length;
-    const dx = points[next].x - point.x;
-    const dz = points[next].z - point.z;
-    appendQuad(walls, [baseVertices[index], baseVertices[next], roofVertices[next], roofVertices[index]], {
-      x: dz * orientation,
-      y: 0,
-      z: -dx * orientation,
-    }, building.wallColor);
+  validRings.forEach((ring, ringIndex) => {
+    const offset = ringIndex === 0 ? 0 : points.length + validHoles.slice(0, ringIndex - 1).reduce((count, hole) => count + hole.length, 0);
+    const orientation = (signedArea(ring) >= 0 ? 1 : -1) * (ringIndex === 0 ? 1 : -1);
+    const base = (vertexIndex: number) => ({
+      x: polygon[vertexIndex].x,
+      y: getBuildingGroundBaseY(ground[vertexIndex], scale),
+      z: polygon[vertexIndex].z,
+    });
+    ring.forEach((point, index) => {
+      const next = (index + 1) % ring.length;
+      const nextPoint = ring[next];
+      const dx = nextPoint.x - point.x;
+      const dz = nextPoint.z - point.z;
+      const currentIndex = offset + index;
+      const nextIndex = offset + next;
+      appendQuad(walls, [base(currentIndex), base(nextIndex), roofVertices[nextIndex], roofVertices[currentIndex]], {
+        x: dz * orientation,
+        y: 0,
+        z: -dx * orientation,
+      }, building.wallColor);
+    });
   });
 
-  triangulatePolygon(points).forEach(([first, second, third]) => {
+  const coordinates = polygon.flatMap(({ x, z }) => [x, z]);
+  const triangles = earcut(coordinates, holeIndices, 2);
+  for (let index = 0; index + 2 < triangles.length; index += 3) {
+    const [first, second, third] = triangles.slice(index, index + 3);
     appendTriangle(roofs, [roofVertices[first], roofVertices[second], roofVertices[third]], { x: 0, y: 1, z: 0 }, building.roofColor);
-  });
+  }
 };
 
 const freezePart = (part: MutableMeshPart): TrackMeshPart => Object.freeze({
@@ -322,10 +302,11 @@ export const createTerrainScenery = (
   seed = 0x4b1d7e2a,
   features: OpenStreetMapFeatures = emptyOpenStreetMapFeatures,
   landUseIndex: LandUseSpatialIndex = createLandUseSpatialIndex(features.areas, features.buildings),
+  routeIndex: RouteConstraintIndex = createRouteConstraintIndex(geometry.routePoints),
 ): TerrainSceneryData => {
   const random = createRandom(seed);
   const scale = geometry.projection.sceneUnitsPerMeter;
-  const findRouteConstraints = createRouteConstraintIndex(geometry.routePoints);
+  const findRouteConstraints = routeIndex;
   const firstRoutePoint = geometry.routePoints[0];
   const lastRoutePoint = geometry.routePoints[geometry.routePoints.length - 1];
   const areaMeters = ((terrain.bounds.maxX - terrain.bounds.minX) * (terrain.bounds.maxZ - terrain.bounds.minZ)) / (scale * scale);
@@ -446,6 +427,7 @@ export const createTerrainScenery = (
     getRouteGrassPlacementTarget(routeLengthMeters),
     terrain.bounds,
     "route",
+    routeIndex,
   );
 
   return Object.freeze({

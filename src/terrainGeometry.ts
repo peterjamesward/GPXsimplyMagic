@@ -1,5 +1,5 @@
 import type { TrackMeshPart, TrackBounds, TrackMeshData } from "./trackGeometry";
-import { createRouteConstraintIndex } from "./routeConstraints";
+import { createRouteConstraintIndex, type RouteConstraintIndex } from "./routeConstraints";
 
 export type TerrainElevationSampler = (latitude: number, longitude: number) => number | null;
 export type TerrainColorSampler = (x: number, z: number) => readonly [number, number, number];
@@ -38,9 +38,10 @@ export const createTerrainHeightSampler = (
   geometry: TrackMeshData,
   elevationAt: TerrainElevationSampler,
   terrainCellDiagonalMeters = 0,
+  routeIndex = createRouteConstraintIndex(geometry.routePoints),
 ): ((x: number, z: number) => number) => {
   const route = geometry.routePoints;
-  const findRouteConstraints = createRouteConstraintIndex(route);
+  const findRouteConstraints = routeIndex;
   const minimumElevation = route.reduce((minimum, point) => Math.min(minimum, point.altitudeMeters), Number.POSITIVE_INFINITY);
   const sceneUnitsPerMeter = geometry.projection.sceneUnitsPerMeter;
   const sceneYForElevation = (elevation: number): number => 0.12 + (elevation - minimumElevation) * sceneUnitsPerMeter * 2;
@@ -102,6 +103,7 @@ export const createTerrainMeshData = (
   elevationAt: TerrainElevationSampler,
   requestedGridSize = 65,
   colorAt?: TerrainColorSampler,
+  routeIndex?: RouteConstraintIndex,
 ): TerrainMeshData => {
   const gridSize = Math.max(9, Math.min(129, Math.round(requestedGridSize)));
   const area = getTerrainAreaBounds(geometry);
@@ -113,7 +115,7 @@ export const createTerrainMeshData = (
   const stepX = width / (columns - 1);
   const stepZ = depth / (rows - 1);
   const terrainCellDiagonalMeters = Math.hypot(stepX, stepZ) / geometry.projection.sceneUnitsPerMeter;
-  const sampleHeight = createTerrainHeightSampler(geometry, elevationAt, terrainCellDiagonalMeters);
+  const sampleHeight = createTerrainHeightSampler(geometry, elevationAt, terrainCellDiagonalMeters, routeIndex);
   const heights = Array.from({ length: columns * rows }, (_value, index) => {
     const column = index % columns;
     const row = Math.floor(index / columns);
@@ -211,6 +213,7 @@ export const createTerrainChunkMeshData = (
   requestedGridSize = 17,
   colorAt?: TerrainColorSampler,
   clearanceCellDiagonalMeters?: number,
+  routeIndex?: RouteConstraintIndex,
 ): TerrainMeshData => {
   if (
     ![area.minX, area.maxX, area.minZ, area.maxZ, requestedGridSize, clearanceCellDiagonalMeters ?? 0].every(Number.isFinite) ||
@@ -232,6 +235,7 @@ export const createTerrainChunkMeshData = (
     geometry,
     elevationAt,
     terrainCellDiagonalMeters,
+    routeIndex,
   );
   const heights = Array.from({ length: columns * rows }, (_value, index) => {
     const column = index % columns;

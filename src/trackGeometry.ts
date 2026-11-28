@@ -141,24 +141,25 @@ export const createTrackMeshData = (
       z: (point.latitude - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
     };
   });
-  const routePoints = route.reduce<TrackRoutePoint[]>((result, position, index) => {
+  const routePoints: TrackRoutePoint[] = [];
+  route.forEach((position, index) => {
     const previous = points[index - 1];
     const point = points[index];
     const next = points[index + 1];
     const segmentDistanceMeters = previous === undefined ? 0 : getTrackSegmentDistanceMeters(previous, point);
     const nextSegmentDistanceMeters = next === undefined ? 0 : getTrackSegmentDistanceMeters(point, next);
 
-    return [...result, Object.freeze({
+    routePoints.push(Object.freeze({
       ...position,
       pointNumber: index + 1,
-      distanceMeters: (result[index - 1]?.distanceMeters ?? 0) + segmentDistanceMeters,
+      distanceMeters: (routePoints[index - 1]?.distanceMeters ?? 0) + segmentDistanceMeters,
       gradientPercent:
         next === undefined || nextSegmentDistanceMeters === 0
           ? null
           : ((next.elevationMeters - point.elevationMeters) / nextSegmentDistanceMeters) * 100,
       altitudeMeters: point.elevationMeters,
-    })];
-  }, []);
+    }));
+  });
 
   const halfWidthMeters = 3;
   const halfWidth = halfWidthMeters * projection.sceneUnitsPerMeter;
