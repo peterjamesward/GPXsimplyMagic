@@ -112,6 +112,7 @@ const hasTrackSmoothingOptions = (options: TrackSmoothingOptions): boolean => Ob
 
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
   left.removeAnomalies === right.removeAnomalies &&
+  left.simplifyByTriangleArea === right.simplifyByTriangleArea &&
   left.alignToRoads === right.alignToRoads &&
   left.useDemElevations === right.useDemElevations &&
   left.minimumTurnRadius === right.minimumTurnRadius &&

@@ -149,6 +149,23 @@ describe("Elm-style application state", () => {
     expect(viewApp(applied.model).trackSmoothingOptions.smoothGradient).toBe(true);
   });
 
+  it("dispatches triangle-area simplification as a smoothing option", () => {
+    const loaded = loadTrack();
+    const enabled = updateApp(loaded.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "simplifyByTriangleArea",
+      enabled: true,
+    });
+
+    expect(enabled.model.trackSmoothingOptions.simplifyByTriangleArea).toBe(true);
+    expect(enabled.effects).toEqual([{
+      type: "ComputeTrackSmoothing",
+      track,
+      requestId: loaded.model.trackRequestId,
+      options: { ...loaded.model.trackSmoothingOptions, simplifyByTriangleArea: true },
+    }]);
+  });
+
   it("exposes the original route's anomaly count for the option help popup", () => {
     const anomalousTrack: Track = Object.freeze({
       name: "Anomalous route",

@@ -124,7 +124,7 @@ if (
   trackSmoothingLoading === null ||
   anomalyHelp === null ||
   downloadTrackButton === null ||
-  trackSmoothingControls.length !== 5
+  trackSmoothingControls.length !== 6
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }

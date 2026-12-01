@@ -9,6 +9,7 @@ import {
   getObviousAnomalyCount,
   getTrackPointTurnRadiusMeters,
   removeObviousAnomalies,
+  removeSmallestAreaPoints,
   smoothTrack,
   smoothTrackGradients,
 } from "../src/trackSmoothing";
@@ -43,6 +44,28 @@ describe("track smoothing", () => {
 
     expect(getObviousAnomalyCount(points)).toBe(0);
     expect(removeObviousAnomalies(points)).toBe(points);
+  });
+
+  it("uses 3D triangle area when ranking candidate points", () => {
+    const northing = [0, 0];
+    for (let index = 1; index < 19; index += 1) {
+      const curvature = index === 18 ? 0.1 : index === 1 ? 1 : 3;
+      northing.push(2 * northing[index] - northing[index - 1] + curvature);
+    }
+    const points = northing.map((north, index) => ({
+      latitude: north / 111_320,
+      longitude: index / 111_320,
+      elevationMeters: index === 18 ? 10 : 0,
+    }));
+
+    const simplified = removeSmallestAreaPoints(points);
+    const removedIndices = points
+      .map((_point, index) => index)
+      .filter((index) => !simplified.includes(points[index]));
+
+    expect(simplified).toHaveLength(points.length - 1);
+    expect(removedIndices).toEqual([1]);
+    expect(simplified).toContain(points[18]);
   });
 
   it("keeps turns at 120 degrees and removes turns just beyond the threshold", () => {

@@ -34,6 +34,11 @@
               <span class="smoothing-option-copy"><strong>Remove obvious anomalies</strong><small>Remove backtracking points over 120°</small></span>
               <span id="smooth-obvious-anomalies-help" class="smoothing-help" tabindex="0" role="img" aria-label="Information about obvious anomalies" title="The detected count appears here after loading a route. Removes points with direction changes over 120 degrees before other course corrections.">i</span>
             </label>
+            <label class="smoothing-option" for="smooth-triangle-area">
+              <input id="smooth-triangle-area" type="checkbox" data-smoothing-option="simplifyByTriangleArea" disabled />
+              <span class="smoothing-option-copy"><strong>Simplify by triangle area</strong><small>Remove the least significant points · up to 5%</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about triangle-area simplification" title="Ranks each point by the 3D area of the triangle formed with its adjacent points. Removes the smallest-area candidates first, in one pass, without removing adjacent points; at most 5% of the current route is removed.">i</span>
+            </label>
             <label class="smoothing-option" for="smooth-road-alignment">
               <input id="smooth-road-alignment" type="checkbox" data-smoothing-option="alignToRoads" disabled />
               <span class="smoothing-option-copy"><strong>Align to road centre lines</strong><small>OpenStreetMap roads · up to 5 m</small></span>

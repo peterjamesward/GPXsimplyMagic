@@ -1,8 +1,8 @@
 import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gpx";
 import type { OpenStreetMapRoad } from "./openStreetMap";
-import type { TrackProjection } from "./trackGeometry";
+import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
 
-export type TrackSmoothingOption = "removeAnomalies" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
+export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -25,6 +25,7 @@ type RoadNode = RoadLeaf | RoadBranch;
 
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
   removeAnomalies: false,
+  simplifyByTriangleArea: false,
   alignToRoads: false,
   useDemElevations: false,
   minimumTurnRadius: false,
@@ -33,6 +34,7 @@ export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze
 
 export const minimumTurnRadiusMeters = 3;
 export const smoothingSegmentFraction = 1 / 3;
+export const triangleAreaRemovalFraction = 0.05;
 
 const roadSnapDistanceMeters = 5;
 const roadLeafSize = 12;
@@ -123,6 +125,55 @@ export const removeObviousAnomalies = (points: readonly TrackPoint[]): readonly 
   return result.removedCount === 0
     ? points
     : Object.freeze(result.retainedIndices.map((index) => points[index]));
+};
+
+const triangleArea3d = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
+  const firstX = current.x - previous.x;
+  const firstY = current.elevationMeters - previous.elevationMeters;
+  const firstZ = current.z - previous.z;
+  const secondX = next.x - previous.x;
+  const secondY = next.elevationMeters - previous.elevationMeters;
+  const secondZ = next.z - previous.z;
+  const crossX = firstY * secondZ - firstZ * secondY;
+  const crossY = firstZ * secondX - firstX * secondZ;
+  const crossZ = firstX * secondY - firstY * secondX;
+  return Math.hypot(crossX, crossY, crossZ) / 2;
+};
+
+export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
+  const maximumRemovals = Math.floor(points.length * triangleAreaRemovalFraction);
+  if (points.length < 3 || maximumRemovals === 0) return points;
+
+  const longitudes = getContinuousLongitudes(points);
+  const centerLatitude = points.reduce((total, point) => total + point.latitude, 0) / points.length;
+  const centerLongitude = longitudes.reduce((total, longitude) => total + longitude, 0) / points.length;
+  const longitudeScale = -Math.cos((centerLatitude * Math.PI) / 180);
+  const localPoints = points.map((point, index): LocalPoint => Object.freeze({
+    x: (longitudes[index] - centerLongitude) * longitudeScale * earthMetersPerDegree,
+    z: (point.latitude - centerLatitude) * earthMetersPerDegree,
+    elevationMeters: point.elevationMeters,
+  }));
+  const candidates = points.slice(1, -1)
+    .map((_point, index) => {
+      const pointIndex = index + 1;
+      return Object.freeze({
+        index: pointIndex,
+        area: triangleArea3d(localPoints[pointIndex - 1], localPoints[pointIndex], localPoints[pointIndex + 1]),
+      });
+    })
+    .sort((left, right) => left.area - right.area || left.index - right.index);
+  const removedIndices = new Set<number>();
+
+  for (const candidate of candidates) {
+    if (removedIndices.size >= maximumRemovals) break;
+    if (!removedIndices.has(candidate.index - 1) && !removedIndices.has(candidate.index + 1)) {
+      removedIndices.add(candidate.index);
+    }
+  }
+
+  return removedIndices.size === 0
+    ? points
+    : Object.freeze(points.filter((_point, index) => !removedIndices.has(index)));
 };
 
 const toLocalRoadPoint = (point: Readonly<{ x: number; z: number }>, projection: TrackProjection) => Object.freeze({
@@ -481,6 +532,9 @@ export const smoothTrack = (
   let points = track.points;
   if (options.removeAnomalies) {
     points = removeObviousAnomalies(points);
+  }
+  if (options.simplifyByTriangleArea) {
+    points = removeSmallestAreaPoints(points);
   }
   if (options.alignToRoads && context.roads !== undefined) {
     points = alignTrackPointsToRoads(points, context.roads, context.projection);
