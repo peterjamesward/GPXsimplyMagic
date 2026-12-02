@@ -1,0 +1,4 @@
+- [ ] Add a Bédoin-to-Ventoux example route for testing.
+- [ ] Combine adjacent or nearby route sections that recommend the same action.
+- [ ] Clarify and test how road fitting interacts with curve fitting.
+- [ ] Compactify the UI and reduce wordiness.

@@ -80,6 +80,19 @@ describe("route analysis adjustment gesture", () => {
     ]);
   });
 
+  it("clears any text selection when a hold opens the adjustment slider", () => {
+    vi.useFakeTimers();
+    const { button } = createActions();
+    const selection = window.getSelection();
+    selection?.selectAllChildren(button);
+    expect(selection?.rangeCount).toBe(1);
+
+    button.dispatchEvent(pointerEvent("pointerdown", 30));
+    vi.advanceTimersByTime(500);
+
+    expect(selection?.rangeCount).toBe(0);
+  });
+
   it("preserves the current strength when a hold is released without dragging", () => {
     vi.useFakeTimers();
     const { container, button, messages } = createActions();

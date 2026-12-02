@@ -63,6 +63,7 @@ export const bindRouteAnalysisActions = (
   };
 
   const openAdjustment = (recommendationId: string): void => {
+    window.getSelection()?.removeAllRanges();
     dispatch({ type: "AnalysisRecommendationAdjustmentStarted", recommendationId });
     getSlider(recommendationId)?.focus({ preventScroll: true });
   };
