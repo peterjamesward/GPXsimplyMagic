@@ -9,6 +9,7 @@ import {
   applyDemElevations,
   defaultTrackSmoothingOptions,
   createRoadSpatialIndex,
+  createTrackSectionCorrectionProcessor,
   enforceMinimumPointSpacing,
   enforceMinimumTurnRadius,
   getObviousAnomalyCount,
@@ -89,6 +90,7 @@ describe("track smoothing", () => {
       option: "simplifyByTriangleArea" as const,
       sectionStartMeters: 0,
       sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 100,
     });
     const corrected = applyTrackSectionCorrection(track, correction, { projection: geometry.projection });
 
@@ -97,6 +99,60 @@ describe("track smoothing", () => {
     expect(corrected.points.at(-1)).toBe(track.points.at(-1));
     expect(track.points).toHaveLength(120);
     expect(applyTrackSectionCorrections(track, [], { projection: geometry.projection })).toBe(track);
+  });
+
+  it("blends a local section between its baseline and full proposed correction", () => {
+    const track = createTrack(Array.from({ length: 60 }, (_value, index) => ({
+      latitude: 51 + Math.sin(index / 4) * 0.00001,
+      longitude: index * 0.00005,
+      elevationMeters: index < 30 ? 100 : 100 + (index - 30) * 0.2,
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const correction = Object.freeze({
+      id: "local:smoothGradient",
+      option: "smoothGradient" as const,
+      sectionStartMeters: 0,
+      sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 100,
+    });
+    const baselineCorrection = Object.freeze({ ...correction, strengthPercent: 0 });
+    const halfCorrection = Object.freeze({ ...correction, strengthPercent: 50 });
+    const full = applyTrackSectionCorrection(track, correction, { projection: geometry.projection });
+    const baseline = applyTrackSectionCorrection(track, baselineCorrection, { projection: geometry.projection });
+    const half = applyTrackSectionCorrection(track, halfCorrection, { projection: geometry.projection });
+
+    expect(baseline).toBe(track);
+    expect(full).not.toBe(track);
+    expect(half).not.toEqual(track);
+    expect(half).not.toEqual(full);
+    expect(half.points[0]).toEqual(track.points[0]);
+    expect(half.points.at(-1)).toEqual(track.points.at(-1));
+    expect(Object.isFrozen(half.points)).toBe(true);
+  });
+
+  it("reuses the full-strength proposal while the requested blend changes", () => {
+    const track = createTrack(Array.from({ length: 60 }, (_value, index) => ({
+      latitude: 51 + Math.sin(index / 4) * 0.00001,
+      longitude: index * 0.00005,
+      elevationMeters: index < 30 ? 100 : 100 + (index - 30) * 0.2,
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const correction = Object.freeze({
+      id: "local:smoothGradient",
+      option: "smoothGradient" as const,
+      sectionStartMeters: 0,
+      sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 50,
+    });
+    const process = createTrackSectionCorrectionProcessor();
+    const context = { projection: geometry.projection };
+
+    const first = process(track, [correction], context);
+    const changed = process(track, [Object.freeze({ ...correction, strengthPercent: 75 })], context);
+    const repeated = process(track, [correction], context);
+
+    expect(first).not.toBe(changed);
+    expect(repeated).toBe(first);
   });
   it("removes a point with a direction change over 120 degrees and rechecks the new join", () => {
     const points = [

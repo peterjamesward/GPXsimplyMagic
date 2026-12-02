@@ -165,7 +165,13 @@ button, input { font: inherit; }
 .route-analysis-item .route-analysis-reason { color: #d7e4dc; font-weight: 600; }
 .route-analysis-item:hover h4, .route-analysis-section:hover { color: #fff; }
 .route-analysis-item:focus-visible, .route-analysis-section:focus-visible { outline: 2px solid #76ddbd; outline-offset: 2px; }
-.route-analysis-action { min-height: 29px; padding: 0 9px; border: 1px solid rgba(118, 221, 189, 0.4); border-radius: 5px; background: #263a34; color: #b6eedb; font-size: 12px; cursor: pointer; }
+.route-analysis-action { min-height: 38px; padding: 4px 9px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; border: 1px solid rgba(118, 221, 189, 0.4); border-radius: 5px; background: #263a34; color: #b6eedb; font-size: 12px; cursor: pointer; touch-action: none; user-select: none; }
+.route-analysis-action[hidden] { display: none; }
+.route-analysis-action-hint { margin-top: 2px; color: #9ebbb0; font-size: 10px; line-height: 1.1; }
+.route-analysis-adjustment { min-height: 38px; display: flex; align-items: center; gap: 9px; }
+.route-analysis-adjustment[hidden] { display: none; }
+.route-analysis-adjustment input { width: min(220px, 100%); min-width: 100px; accent-color: #76ddbd; cursor: ew-resize; touch-action: none; }
+.route-analysis-adjustment-value { min-width: 36px; color: #d7eee4; font-size: 12px; font-variant-numeric: tabular-nums; }
 .route-analysis-action:disabled { opacity: 0.55; cursor: default; }
 .route-analysis-sections { margin-top: 7px; color: #bdcbc4; font-size: 13px; }
 .route-analysis-sections summary { cursor: pointer; }

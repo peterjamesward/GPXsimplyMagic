@@ -44,7 +44,28 @@ export const getRecommendationCorrection = (
       option: recommendation.option,
       sectionStartMeters: recommendation.sectionStartMeters,
       sectionEndMeters: recommendation.sectionEndMeters,
+      strengthPercent: 100,
     });
+
+export const getAppliedRecommendationCorrection = (
+  recommendation: RouteAnalysisRecommendation,
+  corrections: readonly TrackSectionCorrection[],
+): TrackSectionCorrection | null => {
+  const proposal = getRecommendationCorrection(recommendation);
+  if (proposal === null) return null;
+  return corrections.find(({ id, strengthPercent }) => id === proposal.id && strengthPercent > 0) ?? null;
+};
+
+export const getRecommendationPreviewCorrection = (
+  recommendation: RouteAnalysisRecommendation,
+  corrections: readonly TrackSectionCorrection[],
+  adjustingRecommendationId: string | null,
+): TrackSectionCorrection | null => {
+  const proposal = getRecommendationCorrection(recommendation);
+  if (proposal === null) return null;
+  if (adjustingRecommendationId !== proposal.id) return proposal;
+  return corrections.find(({ id }) => id === proposal.id) ?? proposal;
+};
 
 export type RouteAnalysis = Readonly<{
   sourceDescription: string;

@@ -6,6 +6,7 @@ import {
   fitTrackWithStraightsAndSpirals,
   type SpiralFitParameters,
 } from "./trackSpiralFit";
+import { interpolateTrackPoints } from "./trackInterpolation";
 
 export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "fitStraightsAndSpirals" | "smoothGradient";
 export type TrackSectionCorrectionOption = TrackSmoothingOption | "smoothHairpin";
@@ -15,6 +16,7 @@ export type TrackSectionCorrection = Readonly<{
   option: TrackSectionCorrectionOption;
   sectionStartMeters: number;
   sectionEndMeters: number;
+  strengthPercent: number;
 }>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -856,7 +858,23 @@ export const smoothTrack = (
   return Object.freeze({ name: track.name, points, timestampedPointCount: track.timestampedPointCount });
 };
 
-export const applyTrackSectionCorrection = (
+const getTrackSectionIndices = (
+  points: readonly TrackPoint[],
+  correction: TrackSectionCorrection,
+): readonly [number, number] | null => {
+  const distances = routeDistances(points);
+  let startIndex = 0;
+  while (startIndex < distances.length - 1 && distances[startIndex + 1] <= correction.sectionStartMeters) {
+    startIndex += 1;
+  }
+  let endIndex = startIndex + 1;
+  while (endIndex < distances.length - 1 && distances[endIndex] < correction.sectionEndMeters) {
+    endIndex += 1;
+  }
+  return endIndex <= startIndex + 1 ? null : Object.freeze([startIndex, endIndex]);
+};
+
+const createTrackSectionCorrectionProposal = (
   track: Track,
   correction: TrackSectionCorrection,
   context: TrackSmoothingContext,
@@ -870,16 +888,9 @@ export const applyTrackSectionCorrection = (
     track.points.length < 3
   ) return track;
 
-  const distances = routeDistances(track.points);
-  let startIndex = 0;
-  while (startIndex < distances.length - 1 && distances[startIndex + 1] <= correction.sectionStartMeters) {
-    startIndex += 1;
-  }
-  let endIndex = startIndex + 1;
-  while (endIndex < distances.length - 1 && distances[endIndex] < correction.sectionEndMeters) {
-    endIndex += 1;
-  }
-  if (endIndex <= startIndex + 1) return track;
+  const indices = getTrackSectionIndices(track.points, correction);
+  if (indices === null) return track;
+  const [startIndex, endIndex] = indices;
 
   const sectionTrack: Track = Object.freeze({
     name: track.name,
@@ -907,6 +918,55 @@ export const applyTrackSectionCorrection = (
   });
 };
 
+const blendTrackSectionCorrection = (
+  track: Track,
+  proposal: Track,
+  correction: TrackSectionCorrection,
+): Track => {
+  const strength = Math.max(0, Math.min(100, correction.strengthPercent));
+  if (strength === 0 || proposal === track) return track;
+  if (strength === 100) return proposal;
+
+  const indices = getTrackSectionIndices(track.points, correction);
+  if (indices === null) return track;
+  const [startIndex, endIndex] = indices;
+  const startPoint = track.points[startIndex];
+  const endPoint = track.points[endIndex];
+  const proposalStartIndex = proposal.points.indexOf(startPoint);
+  const proposalEndIndex = proposal.points.indexOf(endPoint, proposalStartIndex + 1);
+  if (proposalStartIndex < 0 || proposalEndIndex <= proposalStartIndex) return track;
+
+  const blendedSection = interpolateTrackPoints(
+    track.points.slice(startIndex, endIndex + 1),
+    proposal.points.slice(proposalStartIndex, proposalEndIndex + 1),
+    strength / 100,
+  );
+  return Object.freeze({
+    name: track.name,
+    points: Object.freeze([
+      ...track.points.slice(0, startIndex),
+      ...blendedSection,
+      ...track.points.slice(endIndex + 1),
+    ]),
+    timestampedPointCount: track.timestampedPointCount,
+  });
+};
+
+export const applyTrackSectionCorrection = (
+  track: Track,
+  correction: TrackSectionCorrection,
+  context: TrackSmoothingContext,
+  spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
+): Track => {
+  const proposal = createTrackSectionCorrectionProposal(
+    track,
+    Object.freeze({ ...correction, strengthPercent: 100 }),
+    context,
+    spiralFitParameters,
+  );
+  return blendTrackSectionCorrection(track, proposal, correction);
+};
+
 export const applyTrackSectionCorrections = (
   track: Track,
   corrections: readonly TrackSectionCorrection[],
@@ -916,3 +976,82 @@ export const applyTrackSectionCorrections = (
   (current, correction) => applyTrackSectionCorrection(current, correction, context, spiralFitParameters),
   track,
 );
+
+export const createTrackSectionCorrectionProcessor = () => {
+  let sourceTrack: Track | null = null;
+  let projection: TrackProjection | null = null;
+  let roads: readonly OpenStreetMapRoad[] | undefined;
+  let elevationAt: TrackSmoothingContext["elevationAt"];
+  let parameters: SpiralFitParameters | null = null;
+  const proposals = new Map<string, Track>();
+  const results = new Map<string, Track>();
+
+  const remember = (cache: Map<string, Track>, key: string, value: Track, limit: number): void => {
+    cache.delete(key);
+    cache.set(key, value);
+    if (cache.size > limit) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+  };
+
+  return (
+    track: Track,
+    corrections: readonly TrackSectionCorrection[],
+    context: TrackSmoothingContext,
+    spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
+  ): Track => {
+    if (
+      sourceTrack !== track ||
+      projection !== context.projection ||
+      roads !== context.roads ||
+      elevationAt !== context.elevationAt ||
+      parameters?.maximumTranslationMeters !== spiralFitParameters.maximumTranslationMeters ||
+      parameters?.minimumRadiusMeters !== spiralFitParameters.minimumRadiusMeters
+    ) {
+      sourceTrack = track;
+      projection = context.projection;
+      roads = context.roads;
+      elevationAt = context.elevationAt;
+      parameters = spiralFitParameters;
+      proposals.clear();
+      results.clear();
+    }
+
+    let current = track;
+    let prefixKey = "source";
+    results.set(prefixKey, track);
+    [...corrections].sort((left, right) => right.sectionStartMeters - left.sectionStartMeters).forEach((correction) => {
+      const cachedPrefix = results.get(prefixKey);
+      if (cachedPrefix !== undefined) current = cachedPrefix;
+      const stageKey = JSON.stringify([
+        prefixKey,
+        correction.id,
+        correction.option,
+        correction.sectionStartMeters,
+        correction.sectionEndMeters,
+      ]);
+      const resultKey = JSON.stringify([stageKey, correction.strengthPercent]);
+      const cachedResult = results.get(resultKey);
+      if (cachedResult !== undefined) {
+        current = cachedResult;
+        prefixKey = resultKey;
+        return;
+      }
+      let proposal = proposals.get(stageKey);
+      if (proposal === undefined) {
+        proposal = createTrackSectionCorrectionProposal(
+          current,
+          Object.freeze({ ...correction, strengthPercent: 100 }),
+          context,
+          spiralFitParameters,
+        );
+        remember(proposals, stageKey, proposal, 8);
+      }
+      current = blendTrackSectionCorrection(current, proposal, correction);
+      prefixKey = resultKey;
+      remember(results, resultKey, current, 8);
+    });
+    return current;
+  };
+};

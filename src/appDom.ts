@@ -54,6 +54,7 @@ const renderRecommendation = (parent: HTMLElement, recommendation: RouteAnalysis
   content.className = "route-analysis-item";
   content.dataset.analysisSectionId = recommendation.sectionId ?? "";
   content.dataset.analysisRecommendationSelect = recommendation.id;
+  content.disabled = view.adjustingRecommendationId !== null;
   content.setAttribute("aria-pressed", String(recommendation.sectionId === view.selectedAnalysisSectionId));
   appendTextElement(content, "h4", recommendation.title);
   if (recommendation.sectionStartMeters !== null && recommendation.sectionEndMeters !== null) {
@@ -68,16 +69,45 @@ const renderRecommendation = (parent: HTMLElement, recommendation: RouteAnalysis
   appendTextElement(content, "p", recommendation.explanation);
   item.append(content);
   const correction = getRecommendationCorrection(recommendation);
-  const applied = correction !== null && view.routeSectionCorrections.some(({ id }) => id === correction.id);
+  const savedCorrection = correction === null
+    ? undefined
+    : view.routeSectionCorrections.find(({ id }) => id === correction.id);
+  const strengthPercent = savedCorrection?.strengthPercent ?? 0;
+  const applied = strengthPercent > 0;
   if (recommendation.option !== null) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "route-analysis-action";
     button.dataset.analysisRecommendationId = recommendation.id;
     button.setAttribute("aria-pressed", String(applied));
-    button.disabled = view.trackSmoothingPending;
-    button.textContent = applied ? "Remove correction" : "Apply to this section";
+    button.disabled = view.trackSmoothingPending || view.adjustingRecommendationId !== null;
+    button.hidden = view.adjustingRecommendationId === recommendation.id;
+    const actionLabel = document.createElement("span");
+    actionLabel.textContent = `Click to ${applied ? "Remove" : "Apply"}`;
+    const actionHint = document.createElement("span");
+    actionHint.className = "route-analysis-action-hint";
+    actionHint.textContent = "Hold to adjust";
+    button.append(actionLabel, actionHint);
     item.append(button);
+
+    const adjustment = document.createElement("label");
+    adjustment.className = "route-analysis-adjustment";
+    adjustment.hidden = view.adjustingRecommendationId !== recommendation.id;
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "1";
+    slider.value = String(strengthPercent);
+    slider.dataset.analysisAdjustmentSlider = recommendation.id;
+    slider.setAttribute("aria-label", `Correction strength for ${recommendation.title}`);
+    const value = document.createElement("output");
+    value.className = "route-analysis-adjustment-value";
+    value.dataset.analysisAdjustmentValue = recommendation.id;
+    value.value = `${strengthPercent}%`;
+    value.textContent = `${strengthPercent}%`;
+    adjustment.append(slider, value);
+    item.append(adjustment);
   }
   parent.append(item);
 };
@@ -128,6 +158,7 @@ export const renderRouteAnalysis = (
       const button = document.createElement("button");
       button.type = "button";
       button.className = "route-analysis-section";
+      button.disabled = view.adjustingRecommendationId !== null;
       button.dataset.analysisSectionId = section.id;
       button.setAttribute("aria-pressed", String(section.id === view.selectedAnalysisSectionId));
       button.textContent = `${section.startDistanceKm.toFixed(1)}–${section.endDistanceKm.toFixed(1)} km · ${section.characteristics.join(", ")}`;

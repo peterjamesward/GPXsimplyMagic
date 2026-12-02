@@ -72,13 +72,19 @@ import { renderAnomalyHelp, renderRideControls, renderRouteAnalysis, renderSpira
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
 import {
-  applyTrackSectionCorrection,
-  applyTrackSectionCorrections,
+  createTrackSectionCorrectionProcessor,
   smoothTrack,
   type TrackSmoothingOption,
 } from "./trackSmoothing";
+import { bindRouteAnalysisActions } from "./routeAnalysisAction";
 import { SpiralFitError, type SpiralFitParameter } from "./trackSpiralFit";
-import { analyzeRoute, getRecommendationCorrection, type RouteAnalysisStatus, type RouteElevationStatus } from "./routeAnalysis";
+import {
+  analyzeRoute,
+  getAppliedRecommendationCorrection,
+  getRecommendationPreviewCorrection,
+  type RouteAnalysisStatus,
+  type RouteElevationStatus,
+} from "./routeAnalysis";
 import "./styles.css";
 
 type TerrainMap = ReturnType<typeof import("./maplibreTerrain").createTerrainMap>;
@@ -244,7 +250,12 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   });
   renderSpiralFitControls(spiralFitControlElements, view);
   renderAnomalyHelp(anomalyHelp, view.anomalousPointCount);
-  renderRouteAnalysis(routeAnalysisElement, view.routeAnalysis, view);
+  const visibleAdjustmentId = routeAnalysisElement
+    .querySelector<HTMLInputElement>(".route-analysis-adjustment:not([hidden]) [data-analysis-adjustment-slider]")
+    ?.dataset.analysisAdjustmentSlider;
+  if (view.adjustingRecommendationId === null || visibleAdjustmentId !== view.adjustingRecommendationId) {
+    renderRouteAnalysis(routeAnalysisElement, view.routeAnalysis, view);
+  }
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);
@@ -319,10 +330,11 @@ const initializeViewer = async (): Promise<void> => {
     let updateRideCamera = (): void => {};
     let clearSceneHover = (): void => {};
     let refreshRouteLandscape = (): void => {};
-    let renderSmoothedTrack = (_track: Track): void => {};
+    let renderSmoothedTrack = (_track: Track, _refreshLandscape = true): void => {};
     let loadFullRouteDem = (): void => {};
     let smoothingComputeTimer: number | null = null;
     let routeLandscapeNeedsRefresh = false;
+    const processRouteCorrections = createTrackSectionCorrectionProcessor();
     let activateSceneView = (_view: ViewMode): void => {};
     const getCameraViewport = () => getCameraSyncViewport(
       model().activeView,
@@ -620,7 +632,9 @@ const initializeViewer = async (): Promise<void> => {
           revision: analysisOverlayRevision,
           trackRequestId: current.trackRequestId,
           selected: current.selectedAnalysisSectionId,
-          corrections: current.routeSectionCorrections.map(({ id }) => id),
+          selectedRecommendation: current.selectedAnalysisRecommendationId,
+          adjustingRecommendation: current.adjustingRecommendationId,
+          corrections: current.routeSectionCorrections.map(({ id, strengthPercent }) => [id, strengthPercent]),
           spiralFitParameters: current.spiralFitParameters,
           correctionsPending: current.isTrackSmoothingPending,
           hasRenderedCorrections: current.processedTrack !== null && current.processedTrack !== track,
@@ -630,10 +644,18 @@ const initializeViewer = async (): Promise<void> => {
         previousAnalysisKey = analysisKey;
         const analysis = current.routeAnalysis;
         const selectedSection = analysis?.sections.find(({ id }) => id === current.selectedAnalysisSectionId);
-        const selectedRecommendation = analysis?.recommendations.find(({ sectionId }) => sectionId === current.selectedAnalysisSectionId);
+        const selectedRecommendation = analysis?.recommendations.find(({ id }) => id === current.selectedAnalysisRecommendationId) ??
+          analysis?.recommendations.find(({ sectionId }) => sectionId === current.selectedAnalysisSectionId);
         const selectedCorrection = selectedRecommendation === undefined
           ? null
-          : getRecommendationCorrection(selectedRecommendation);
+          : getAppliedRecommendationCorrection(selectedRecommendation, current.routeSectionCorrections);
+        const selectedCorrectionForPreview = selectedRecommendation === undefined
+          ? null
+          : getRecommendationPreviewCorrection(
+              selectedRecommendation,
+              current.routeSectionCorrections,
+              current.adjustingRecommendationId,
+            );
         const selectedRange = selectedRecommendation !== undefined &&
           selectedRecommendation.sectionStartMeters !== null && selectedRecommendation.sectionEndMeters !== null
           ? Object.freeze({
@@ -647,11 +669,10 @@ const initializeViewer = async (): Promise<void> => {
               endDistanceMeters: selectedSection.endDistanceMeters,
             });
         const correctionsAreRendered = !current.isTrackSmoothingPending &&
-          current.routeSectionCorrections.length > 0 &&
+          current.routeSectionCorrections.some(({ strengthPercent }) => strengthPercent > 0) &&
           current.processedTrack !== null &&
           current.processedTrack !== track;
-        const selectedCorrectionIsApplied = selectedCorrection !== null &&
-          current.routeSectionCorrections.some(({ id }) => id === selectedCorrection.id);
+        const selectedCorrectionIsApplied = selectedCorrection !== null;
         const visibleSelectedRange = selectedCorrectionIsApplied ? null : selectedRange;
         let selectedPoints = visibleSelectedRange === null
           ? Object.freeze([])
@@ -661,9 +682,9 @@ const initializeViewer = async (): Promise<void> => {
             : getTrackSectionPoints(track.points, visibleSelectedRange);
         let selectedProfilePoints: ReturnType<typeof createProfileRoutePoints> | null = null;
         let selectionPreviewError: string | null = null;
-        if (visibleSelectedRange !== null && selectedCorrection !== null) {
+        if (visibleSelectedRange !== null && selectedCorrectionForPreview !== null) {
           try {
-            const previewTrack = applyTrackSectionCorrection(track, selectedCorrection, {
+            const previewTrack = processRouteCorrections(track, [selectedCorrectionForPreview], {
               projection: baseGeometry.projection,
               roads: activeTerrainFeatures.roads,
               ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
@@ -683,7 +704,7 @@ const initializeViewer = async (): Promise<void> => {
         const overlays: AnalysisRouteOverlay[] = [];
         const importedProfilePoints = correctionsAreRendered ? createProfileRoutePoints(track.points) : null;
         if (correctionsAreRendered) {
-          current.routeSectionCorrections.forEach((correction) => {
+          current.routeSectionCorrections.filter(({ strengthPercent }) => strengthPercent > 0).forEach((correction) => {
             const original = createAnalysisRouteOverlay(
               `original:${correction.id}`,
               originalRouteOverlayColor,
@@ -907,8 +928,13 @@ const initializeViewer = async (): Promise<void> => {
           dispatch({ type: "SetStatus", message: "Full-route DEM unavailable; retaining GPX elevations where samples are missing." });
         });
       };
-      renderSmoothedTrack = (processedTrack): void => {
+      renderSmoothedTrack = (processedTrack, refreshLandscape = true): void => {
         setDisplayedTrack(processedTrack, false);
+        if (!refreshLandscape) {
+          routeLandscapeNeedsRefresh = true;
+          updateTerrainForZoom();
+          return;
+        }
         renderLandscape(
           bestTerrainDem,
           activeTerrainFeatures,
@@ -1160,7 +1186,7 @@ const initializeViewer = async (): Promise<void> => {
             if (model().track !== effect.track || model().trackRequestId !== effect.requestId) return;
             try {
               if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
-              const track = applyTrackSectionCorrections(effect.track, effect.corrections, {
+              const track = processRouteCorrections(effect.track, effect.corrections, {
                 projection: activeGeometry.projection,
                 roads: activeTerrainFeatures.roads,
                 ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
@@ -1187,7 +1213,7 @@ const initializeViewer = async (): Promise<void> => {
           break;
         case "RenderRouteSectionCorrections":
           try {
-            renderSmoothedTrack(effect.track);
+            renderSmoothedTrack(effect.track, model().adjustingRecommendationId === null);
             send({
               type: "RouteSectionCorrectionsRendered",
               requestId: effect.requestId,
@@ -1236,6 +1262,9 @@ const initializeViewer = async (): Promise<void> => {
           break;
         case "SetRoadSurfaceWhite":
           routeRenderer.setRoadSurfaceWhite(effect.white);
+          break;
+        case "RefreshRouteLandscape":
+          refreshRouteLandscape();
           break;
         case "SetRidePaused":
           rideRenderer?.setPlaybackPaused(effect.paused);
@@ -1292,18 +1321,15 @@ const initializeViewer = async (): Promise<void> => {
         enabled: control.checked,
       }));
     });
+    bindRouteAnalysisActions(routeAnalysisElement, dispatch, (recommendationId) => {
+      const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === recommendationId);
+      dispatch({ type: "AnalysisRecommendationSelected", recommendationId });
+      if (recommendation?.sectionId !== null && recommendation?.sectionId !== undefined) {
+        focusAnalysisSection(recommendation.sectionId);
+      }
+    });
     routeAnalysisElement.addEventListener("click", (event: MouseEvent) => {
       if (!(event.target instanceof Element)) return;
-      const action = event.target.closest<HTMLButtonElement>("[data-analysis-recommendation-id]")?.dataset.analysisRecommendationId;
-      if (action !== undefined) {
-        const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === action);
-        if (recommendation?.sectionId !== null && recommendation?.sectionId !== undefined) {
-          dispatch({ type: "AnalysisRecommendationSelected", recommendationId: action });
-          focusAnalysisSection(recommendation.sectionId);
-        }
-        dispatch({ type: "AnalysisRecommendationToggled", recommendationId: action });
-        return;
-      }
       const recommendationId = event.target.closest<HTMLButtonElement>("[data-analysis-recommendation-select]")?.dataset.analysisRecommendationSelect;
       if (recommendationId !== undefined) {
         const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === recommendationId);

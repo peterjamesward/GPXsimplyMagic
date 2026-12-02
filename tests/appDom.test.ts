@@ -195,7 +195,8 @@ describe("route analysis DOM rendering", () => {
 
     expect(container.textContent).toContain("points/km");
     expect(container.textContent).toContain("source is unknown");
-    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Apply to this section");
+    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Click to ApplyHold to adjust");
+    expect(container.querySelector("[data-analysis-adjustment-slider]")?.getAttribute("max")).toBe("100");
     const recommendationItem = container.querySelector<HTMLElement>(".route-analysis-item");
     expect(recommendationItem?.textContent).toContain("Shape-preserving prune");
     expect(recommendationItem?.dataset.analysisRecommendationSelect).toBe(recommendation?.id);
@@ -214,6 +215,17 @@ describe("route analysis DOM rendering", () => {
     });
     expect(container.querySelector(".route-analysis-recommendation")?.classList.contains("is-selected")).toBe(true);
     expect(container.querySelector(".route-analysis-item")?.getAttribute("aria-pressed")).toBe("true");
-    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Remove correction");
+    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Click to RemoveHold to adjust");
+    expect(container.querySelector<HTMLInputElement>("[data-analysis-adjustment-slider]")?.value).toBe("100");
+
+    renderRouteAnalysis(container, analysis, {
+      ...baseView,
+      routeAnalysis: analysis,
+      routeSectionCorrections: correction === null ? [] : [Object.freeze({ ...correction, strengthPercent: 45 })],
+      adjustingRecommendationId: recommendation?.id ?? null,
+    });
+    expect(container.querySelector<HTMLButtonElement>("[data-analysis-recommendation-id]")?.hidden).toBe(true);
+    expect(container.querySelector<HTMLElement>(".route-analysis-adjustment")?.hidden).toBe(false);
+    expect(container.querySelector<HTMLOutputElement>("[data-analysis-adjustment-value]")?.value).toBe("45%");
   });
 });

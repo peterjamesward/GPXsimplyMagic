@@ -3,7 +3,12 @@
 import { describe, expect, it } from "vitest";
 import { parseGpx, type Track } from "../src/gpx";
 import type { OpenStreetMapArea, OpenStreetMapFeatures, OpenStreetMapRoad, MapPoint } from "../src/openStreetMap";
-import { analyzeRoute, getRecommendationCorrection } from "../src/routeAnalysis";
+import {
+  analyzeRoute,
+  getAppliedRecommendationCorrection,
+  getRecommendationCorrection,
+  getRecommendationPreviewCorrection,
+} from "../src/routeAnalysis";
 import { createTrackMeshData } from "../src/trackGeometry";
 import { applyTrackSectionCorrection } from "../src/trackSmoothing";
 import cyclingFixture from "../rides/Cycling.gpx?raw";
@@ -69,6 +74,31 @@ const createMappedFeatures = (track: Track): Readonly<{ geometry: ReturnType<typ
 };
 
 describe("actionable route analysis", () => {
+  it("previews the full recommendation after a zero-strength adjustment is saved", () => {
+    const recommendation = Object.freeze({
+      id: "local:fit",
+      title: "Fit curve",
+      reason: "Sustained bends",
+      explanation: "Fit a gradual curve.",
+      option: "fitStraightsAndSpirals" as const,
+      sectionId: "section-1",
+      sectionStartMeters: 20,
+      sectionEndMeters: 80,
+    });
+    const proposed = getRecommendationCorrection(recommendation);
+    expect(proposed).not.toBeNull();
+    if (proposed === null) return;
+    const savedZeroStrength = Object.freeze({ ...proposed, strengthPercent: 0 });
+
+    expect(getAppliedRecommendationCorrection(recommendation, [])).toBeNull();
+    expect(getAppliedRecommendationCorrection(recommendation, [savedZeroStrength])).toBeNull();
+    expect(getRecommendationPreviewCorrection(recommendation, [], null)?.strengthPercent).toBe(100);
+    expect(getRecommendationPreviewCorrection(recommendation, [savedZeroStrength], null)?.strengthPercent).toBe(100);
+    expect(getRecommendationPreviewCorrection(recommendation, [savedZeroStrength], recommendation.id)?.strengthPercent).toBe(0);
+    const savedCorrection = Object.freeze({ ...proposed, strengthPercent: 45 });
+    expect(getAppliedRecommendationCorrection(recommendation, [savedCorrection])).toEqual(savedCorrection);
+  });
+
   it("uses timestamp presence as evidence for a recorded ride, but not its absence as proof of a plan", () => {
     const recorded = parseGpx(cyclingFixture.replace(/^<\?xml[^?]*\?>\s*/, ""));
     const unknown = parseGpx(knoxvilleFixture);

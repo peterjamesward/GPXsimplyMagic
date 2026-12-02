@@ -46,6 +46,8 @@ export type AppModel = Readonly<{
   routeAnalysis: RouteAnalysis | null;
   routeSectionCorrections: readonly TrackSectionCorrection[];
   selectedAnalysisSectionId: string | null;
+  selectedAnalysisRecommendationId: string | null;
+  adjustingRecommendationId: string | null;
   trackSmoothingError: string | null;
   isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
@@ -68,6 +70,9 @@ export type AppMessage =
   | Readonly<{ type: "AnalysisSectionSelected"; sectionId: string | null }>
   | Readonly<{ type: "AnalysisRecommendationSelected"; recommendationId: string }>
   | Readonly<{ type: "AnalysisRecommendationToggled"; recommendationId: string }>
+  | Readonly<{ type: "AnalysisRecommendationAdjustmentStarted"; recommendationId: string }>
+  | Readonly<{ type: "AnalysisRecommendationStrengthChanged"; recommendationId: string; strengthPercent: number }>
+  | Readonly<{ type: "AnalysisRecommendationAdjustmentEnded"; recommendationId: string }>
   | Readonly<{ type: "RouteSectionCorrectionsComputed"; requestId: number; sourceTrack: Track; corrections: readonly TrackSectionCorrection[]; previousCorrections: readonly TrackSectionCorrection[]; track: Track }>
   | Readonly<{ type: "RouteSectionCorrectionsRendered"; requestId: number; sourceTrack: Track; corrections: readonly TrackSectionCorrection[]; track: Track }>
   | Readonly<{ type: "RouteSectionCorrectionsFailed"; requestId: number; sourceTrack: Track; corrections: readonly TrackSectionCorrection[]; previousCorrections: readonly TrackSectionCorrection[]; message: string }>
@@ -104,6 +109,7 @@ export type AppEffect =
   | Readonly<{ type: "ActivateView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
   | Readonly<{ type: "SetRoadSurfaceWhite"; white: boolean }>
+  | Readonly<{ type: "RefreshRouteLandscape" }>
   | Readonly<{ type: "SetRidePaused"; paused: boolean }>
   | Readonly<{ type: "SetRideDistance"; distanceMeters: number }>
   | Readonly<{ type: "UpdateTerrainForZoom" }>
@@ -125,6 +131,8 @@ export const createAppModel = (terrainVisible = true): AppModel => Object.freeze
   routeAnalysis: null,
   routeSectionCorrections: Object.freeze([]),
   selectedAnalysisSectionId: null,
+  selectedAnalysisRecommendationId: null,
+  adjustingRecommendationId: null,
   trackSmoothingError: null,
   isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
@@ -174,7 +182,8 @@ const areSectionCorrectionsEqual = (
     correction.id === other.id &&
     correction.option === other.option &&
     correction.sectionStartMeters === other.sectionStartMeters &&
-    correction.sectionEndMeters === other.sectionEndMeters;
+    correction.sectionEndMeters === other.sectionEndMeters &&
+    correction.strengthPercent === other.strengthPercent;
 });
 
 const matchesSmoothingRequest = (
@@ -230,6 +239,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         routeAnalysis: null,
         routeSectionCorrections: Object.freeze([]),
         selectedAnalysisSectionId: null,
+        selectedAnalysisRecommendationId: null,
+        adjustingRecommendationId: null,
         status: status(`Reading ${message.file.name}…`),
       }, [{ type: "ReadTrackFile", file: message.file, requestId }]);
     }
@@ -247,6 +258,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         routeAnalysis: null,
         routeSectionCorrections: Object.freeze([]),
         selectedAnalysisSectionId: null,
+        selectedAnalysisRecommendationId: null,
+        adjustingRecommendationId: null,
         anomalousPointCount: getObviousAnomalyCount(message.track.points),
         trackSmoothingError: null,
         isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
@@ -289,9 +302,9 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       ) {
         return unchanged(model);
       }
-      return message.sectionId === model.selectedAnalysisSectionId
+      return message.sectionId === model.selectedAnalysisSectionId && model.selectedAnalysisRecommendationId === null
         ? unchanged(model)
-        : updated({ ...model, selectedAnalysisSectionId: message.sectionId });
+        : updated({ ...model, selectedAnalysisSectionId: message.sectionId, selectedAnalysisRecommendationId: null });
     case "AnalysisRecommendationSelected": {
       if (model.track === null || model.routeAnalysis === null) return unchanged(model);
       const recommendation = model.routeAnalysis.recommendations.find(({ id }) => id === message.recommendationId);
@@ -311,6 +324,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return selectRideStartPoint({
         ...model,
         selectedAnalysisSectionId: recommendation.sectionId,
+        selectedAnalysisRecommendationId: recommendation.id,
       }, location, distanceMeters);
     }
     case "AnalysisRecommendationToggled": {
@@ -318,14 +332,17 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       const recommendation = model.routeAnalysis.recommendations.find(({ id }) => id === message.recommendationId);
       const correction = recommendation === undefined ? null : getRecommendationCorrection(recommendation);
       if (correction === null || recommendation === undefined || recommendation.sectionId === null) return unchanged(model);
-      const existing = model.routeSectionCorrections.some(({ id }) => id === correction.id);
-      const routeSectionCorrections = Object.freeze(existing
-        ? model.routeSectionCorrections.filter(({ id }) => id !== correction.id)
-        : [...model.routeSectionCorrections, correction]);
+      const existing = model.routeSectionCorrections.find(({ id }) => id === correction.id);
+      const nextCorrection = Object.freeze({ ...correction, strengthPercent: (existing?.strengthPercent ?? 0) > 0 ? 0 : 100 });
+      const routeSectionCorrections = Object.freeze(existing === undefined
+        ? [...model.routeSectionCorrections, nextCorrection]
+        : model.routeSectionCorrections.map((current) => current.id === correction.id ? nextCorrection : current));
       return updated({
         ...model,
         routeSectionCorrections,
         selectedAnalysisSectionId: recommendation.sectionId,
+        selectedAnalysisRecommendationId: recommendation.id,
+        adjustingRecommendationId: null,
         isTrackSmoothingPending: true,
         trackSmoothingError: null,
       }, [{
@@ -337,6 +354,64 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         spiralFitParameters: model.spiralFitParameters,
       }]);
     }
+    case "AnalysisRecommendationAdjustmentStarted": {
+      if (model.track === null || model.routeAnalysis === null || model.isTrackSmoothingPending) return unchanged(model);
+      const recommendation = model.routeAnalysis.recommendations.find(({ id }) => id === message.recommendationId);
+      const correction = recommendation === undefined ? null : getRecommendationCorrection(recommendation);
+      if (
+        correction === null || recommendation === undefined || recommendation.sectionId === null ||
+        recommendation.sectionStartMeters === null
+      ) return unchanged(model);
+      const existing = model.routeSectionCorrections.find(({ id }) => id === correction.id);
+      const routeSectionCorrections = existing === undefined
+        ? Object.freeze([...model.routeSectionCorrections, Object.freeze({ ...correction, strengthPercent: 0 })])
+        : model.routeSectionCorrections;
+      const location = getTrackLocationAtDistance(model.track.points, recommendation.sectionStartMeters);
+      if (location === null) return unchanged(model);
+      const displayedTrack = model.processedTrack ?? model.track;
+      const distanceMeters = getTrackDistanceAtLocation(
+        displayedTrack.points,
+        location,
+        recommendation.sectionStartMeters,
+      );
+      return selectRideStartPoint({
+        ...model,
+        routeSectionCorrections,
+        selectedAnalysisSectionId: recommendation.sectionId,
+        selectedAnalysisRecommendationId: recommendation.id,
+        adjustingRecommendationId: recommendation.id,
+      }, location, distanceMeters);
+    }
+    case "AnalysisRecommendationStrengthChanged": {
+      if (
+        model.adjustingRecommendationId !== message.recommendationId ||
+        !Number.isFinite(message.strengthPercent)
+      ) return unchanged(model);
+      const strengthPercent = Math.max(0, Math.min(100, Math.round(message.strengthPercent)));
+      const existing = model.routeSectionCorrections.find(({ id }) => id === message.recommendationId);
+      if (existing === undefined || existing.strengthPercent === strengthPercent || model.track === null) return unchanged(model);
+      const routeSectionCorrections = Object.freeze(model.routeSectionCorrections.map((correction) =>
+        correction.id === message.recommendationId ? Object.freeze({ ...correction, strengthPercent }) : correction,
+      ));
+      return updated({
+        ...model,
+        routeSectionCorrections,
+        isTrackSmoothingPending: true,
+        trackSmoothingError: null,
+      }, [{
+        type: "ComputeRouteSectionCorrections",
+        track: model.track,
+        requestId: model.trackRequestId,
+        corrections: routeSectionCorrections,
+        previousCorrections: model.routeSectionCorrections,
+        spiralFitParameters: model.spiralFitParameters,
+      }]);
+    }
+    case "AnalysisRecommendationAdjustmentEnded":
+      if (model.adjustingRecommendationId !== message.recommendationId) return unchanged(model);
+      return updated({ ...model, adjustingRecommendationId: null }, model.isTrackSmoothingPending
+        ? []
+        : [{ type: "RefreshRouteLandscape" }]);
     case "RouteSectionCorrectionsComputed":
       if (
         message.requestId !== model.trackRequestId ||
@@ -362,7 +437,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         processedTrack: message.track,
         totalDistanceMeters: getTrackSummary(message.track.points).distanceKm * 1000,
         isTrackSmoothingPending: false,
-        status: status(message.corrections.length > 0 ? "Selected section corrections applied." : "Showing the imported GPX."),
+        status: status(message.corrections.some(({ strengthPercent }) => strengthPercent > 0)
+          ? "Selected section corrections applied." : "Showing the imported GPX."),
       });
     case "RouteSectionCorrectionsFailed":
       if (
