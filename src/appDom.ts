@@ -1,6 +1,7 @@
 import type { AppView } from "./appView";
 
 export type RideControlElements = Readonly<{
+  rewindButton: HTMLButtonElement;
   playButton: HTMLButtonElement;
   progress: HTMLInputElement;
   speed: HTMLSelectElement;
@@ -20,12 +21,13 @@ export const renderRideControls = (
   elements: RideControlElements,
   ride: AppView["ride"],
 ): void => {
-  const { playButton, progress, speed, readout } = elements;
+  const { rewindButton, playButton, progress, speed, readout } = elements;
   const buttonLabel = ride.buttonLabel;
   const pressed = String(ride.isPressed);
   const progressValue = String(ride.progress);
   const speedValue = String(ride.speedKilometersPerHour);
 
+  if (rewindButton.disabled !== ride.rewindDisabled) rewindButton.disabled = ride.rewindDisabled;
   if (playButton.disabled !== ride.isDisabled) playButton.disabled = ride.isDisabled;
   if (playButton.textContent !== buttonLabel) playButton.textContent = buttonLabel;
   if (playButton.getAttribute("aria-label") !== buttonLabel) playButton.setAttribute("aria-label", buttonLabel);

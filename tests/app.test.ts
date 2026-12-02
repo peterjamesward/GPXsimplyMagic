@@ -52,27 +52,103 @@ describe("Elm-style application state", () => {
     expect(model.playback.distanceMeters).toBe(pausedDistance);
   });
 
-  it("starts or repositions Ride when another view focuses a route point", () => {
+  it("stores the Ride start and pauses when another view focuses a route point", () => {
     let model = loadTrack().model;
-    const firstFocus = updateApp(model, { type: "RideStartedAtDistance", distanceMeters: 30 });
+    const startLocation = Object.freeze({ latitude: 51, longitude: 0.0005 });
+    const firstFocus = updateApp(model, {
+      type: "RideStartPointSelected",
+      location: startLocation,
+      distanceMeters: 30,
+    });
     model = firstFocus.model;
 
     expect(model.playback.distanceMeters).toBe(30);
-    expect(model.playback.isPlaying).toBe(true);
+    expect(model.playback.isPlaying).toBe(false);
+    expect(model.temporaryRideStartLocation).toEqual(startLocation);
+    expect(model.temporaryRideStartDistanceMeters).toBe(30);
     expect(firstFocus.effects).toEqual([
       { type: "ResetRideFrameClock" },
-      { type: "SetRidePaused", paused: false },
+      { type: "SetRidePaused", paused: true },
       { type: "SetRideDistance", distanceMeters: 30 },
     ]);
 
-    model = updateApp(model, { type: "SelectView", view: "map" }).model;
-    model = updateApp(model, { type: "RideFrameElapsed", elapsedSeconds: 1 }).model;
-    expect(model.playback.distanceMeters).toBe(30);
+    const modifiedTrack: Track = Object.freeze({
+      name: "Modified route",
+      points: Object.freeze([
+        Object.freeze({ latitude: 51, longitude: 0.0004, elevationMeters: 10 }),
+        Object.freeze({ latitude: 51, longitude: 0.002, elevationMeters: 15 }),
+      ]),
+    });
+    const computed = updateApp(model, {
+      type: "TrackSmoothingComputed",
+      requestId: model.trackRequestId,
+      sourceTrack: track,
+      options: model.trackSmoothingOptions,
+      track: modifiedTrack,
+    });
+    const rendered = updateApp(computed.model, {
+      type: "TrackSmoothingRendered",
+      requestId: model.trackRequestId,
+      sourceTrack: track,
+      options: model.trackSmoothingOptions,
+      track: modifiedTrack,
+    });
+    model = rendered.model;
+    expect(model.temporaryRideStartLocation).toEqual(startLocation);
+    expect(model.temporaryRideStartDistanceMeters).toBeCloseTo(7, 0);
 
-    const focusedWhilePlaying = updateApp(model, { type: "RideStartedAtDistance", distanceMeters: 12 });
+    model = updateApp(model, { type: "RideActionActivated" }).model;
+    expect(model.playback.isPlaying).toBe(true);
+    const focusedWhilePlaying = updateApp(model, {
+      type: "RideStartPointSelected",
+      location: Object.freeze({ latitude: 51, longitude: 0.0015 }),
+      distanceMeters: 12,
+    });
     expect(focusedWhilePlaying.model.playback.distanceMeters).toBe(12);
-    expect(focusedWhilePlaying.model.playback.isPlaying).toBe(true);
+    expect(focusedWhilePlaying.model.playback.isPlaying).toBe(false);
+    expect(focusedWhilePlaying.model.temporaryRideStartLocation?.longitude).toBe(0.0015);
+    expect(focusedWhilePlaying.effects).toContainEqual({ type: "SetRidePaused", paused: true });
     expect(focusedWhilePlaying.effects).toContainEqual({ type: "SetRideDistance", distanceMeters: 12 });
+  });
+
+  it("pauses Ride whenever navigation leaves the Ride view", () => {
+    let model = loadTrack().model;
+    model = updateApp(model, { type: "SelectView", view: "ride" }).model;
+    model = updateApp(model, { type: "RideActionActivated" }).model;
+    expect(model.playback.isPlaying).toBe(true);
+
+    const switched = updateApp(model, { type: "SelectView", view: "map" });
+
+    expect(switched.model.playback.isPlaying).toBe(false);
+    expect(switched.effects).toContainEqual({ type: "SetRidePaused", paused: true });
+    expect(switched.effects).toContainEqual({ type: "ResetRideFrameClock" });
+    expect(switched.effects).toContainEqual({ type: "ActivateView", view: "map" });
+    expect(updateApp(switched.model, { type: "RideFrameElapsed", elapsedSeconds: 1 }).model)
+      .toBe(switched.model);
+  });
+
+  it("rewinds to the temporary geographic start point and pauses", () => {
+    let model = loadTrack().model;
+    model = updateApp(model, {
+      type: "RideStartPointSelected",
+      location: Object.freeze({ latitude: 51, longitude: 0.0005 }),
+      distanceMeters: 30,
+    }).model;
+    expect(model.playback.isPlaying).toBe(false);
+    model = updateApp(model, { type: "SelectView", view: "ride" }).model;
+    model = updateApp(model, { type: "RideActionActivated" }).model;
+    model = updateApp(model, { type: "RideFrameElapsed", elapsedSeconds: 2 }).model;
+    expect(model.playback.distanceMeters).toBeGreaterThan(30);
+
+    const rewound = updateApp(model, { type: "RideRewindRequested" });
+
+    expect(rewound.model.playback.distanceMeters).toBe(30);
+    expect(rewound.model.playback.isPlaying).toBe(false);
+    expect(rewound.effects).toEqual([
+      { type: "ResetRideFrameClock" },
+      { type: "SetRidePaused", paused: true },
+      { type: "SetRideDistance", distanceMeters: 30 },
+    ]);
   });
 
   it("recomputes options from the source GPX and ignores stale smoothing results", () => {
@@ -163,6 +239,23 @@ describe("Elm-style application state", () => {
       track,
       requestId: loaded.model.trackRequestId,
       options: { ...loaded.model.trackSmoothingOptions, simplifyByTriangleArea: true },
+    }]);
+  });
+
+  it("dispatches minimum point spacing as a smoothing option", () => {
+    const loaded = loadTrack();
+    const enabled = updateApp(loaded.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "minimumPointSpacing",
+      enabled: true,
+    });
+
+    expect(enabled.model.trackSmoothingOptions.minimumPointSpacing).toBe(true);
+    expect(enabled.effects).toEqual([{
+      type: "ComputeTrackSmoothing",
+      track,
+      requestId: loaded.model.trackRequestId,
+      options: { ...loaded.model.trackSmoothingOptions, minimumPointSpacing: true },
     }]);
   });
 

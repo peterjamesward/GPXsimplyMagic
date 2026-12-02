@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { renderAnomalyHelp, renderRideControls } from "../src/appDom";
-import { createAppModel, createAppRuntime } from "../src/app";
+import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
 
@@ -16,12 +16,14 @@ const track: Track = Object.freeze({
 
 const createElements = () => {
   document.body.innerHTML = `
+    <button id="rewind"></button>
     <button id="play"></button>
     <input id="progress" type="range" />
     <select id="speed"><option value="25">25 km/h</option><option value="45">45 km/h</option></select>
     <output id="readout"></output>
   `;
   return {
+    rewindButton: document.querySelector<HTMLButtonElement>("#rewind")!,
     playButton: document.querySelector<HTMLButtonElement>("#play")!,
     progress: document.querySelector<HTMLInputElement>("#progress")!,
     speed: document.querySelector<HTMLSelectElement>("#speed")!,
@@ -34,6 +36,22 @@ afterEach(() => {
 });
 
 describe("Ride control DOM rendering", () => {
+  it("enables rewind only after a route is loaded", () => {
+    const controls = createElements();
+    const model = createAppModel();
+
+    renderRideControls(controls, viewApp(model).ride);
+    expect(controls.rewindButton.disabled).toBe(true);
+
+    const routeModel = updateApp(model, {
+      type: "TrackParsed",
+      requestId: 0,
+      track,
+      fileName: "route.gpx",
+    }).model;
+    renderRideControls(controls, viewApp(routeModel).ride);
+    expect(controls.rewindButton.disabled).toBe(false);
+  });
   it("does not replace the Pause button label during unchanged playback frames", () => {
     const controls = createElements();
     const runtime = createAppRuntime(

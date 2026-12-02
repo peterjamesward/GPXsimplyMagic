@@ -75,6 +75,7 @@ const rideCanvas = document.querySelector<HTMLCanvasElement>("#ride-canvas");
 const terrainControl = document.querySelector<HTMLElement>("#terrain-control");
 const terrainVisibilityToggle = document.querySelector<HTMLInputElement>("#show-terrain");
 const rideControls = document.querySelector<HTMLElement>("#ride-controls");
+const rideRewindButton = document.querySelector<HTMLButtonElement>("#ride-rewind");
 const ridePlayButton = document.querySelector<HTMLButtonElement>("#ride-play");
 const rideProgress = document.querySelector<HTMLInputElement>("#ride-progress");
 const rideSpeed = document.querySelector<HTMLSelectElement>("#ride-speed");
@@ -106,6 +107,7 @@ if (
   terrainControl === null ||
   terrainVisibilityToggle === null ||
   rideControls === null ||
+  rideRewindButton === null ||
   ridePlayButton === null ||
   rideProgress === null ||
   rideSpeed === null ||
@@ -124,7 +126,7 @@ if (
   trackSmoothingLoading === null ||
   anomalyHelp === null ||
   downloadTrackButton === null ||
-  trackSmoothingControls.length !== 6
+  trackSmoothingControls.length !== 7
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -132,6 +134,7 @@ if (
 const viewTabs = [showRouteViewButton, showMapViewButton, showRideViewButton] as const;
 
 const rideControlElements = {
+  rewindButton: rideRewindButton,
   playButton: ridePlayButton,
   progress: rideProgress,
   speed: rideSpeed,
@@ -260,12 +263,16 @@ const initializeViewer = async (): Promise<void> => {
 
     const focusTrackPoint = (index: number, metersPerPixel?: number): void => {
       const point = activeGeometry?.routePoints[index];
-      if (point !== undefined) {
+      const trackPoint = activeTrackPoints[index];
+      if (point !== undefined && trackPoint !== undefined) {
+        dispatch({
+          type: "RideStartPointSelected",
+          location: { latitude: trackPoint.latitude, longitude: trackPoint.longitude },
+          distanceMeters: point.distanceMeters,
+        });
         if (model().activeView === "ride") {
-          dispatch({ type: "RideDistanceFocused", distanceMeters: point.distanceMeters });
           return;
         }
-        dispatch({ type: "RideStartedAtDistance", distanceMeters: point.distanceMeters });
         const viewport = getCameraViewport();
         const currentMetersPerPixel = trackProjection === null
           ? null
@@ -407,6 +414,7 @@ const initializeViewer = async (): Promise<void> => {
       rideRenderer?.setCameraPose(pose);
     };
     ridePlayButton.addEventListener("click", () => dispatch({ type: "RideActionActivated" }));
+    rideRewindButton.addEventListener("click", () => dispatch({ type: "RideRewindRequested" }));
     rideProgress.addEventListener("input", () => {
       dispatch({ type: "RideSeekChanged", progress: Number(rideProgress.value) });
     });

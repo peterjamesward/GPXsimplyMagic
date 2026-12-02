@@ -20,6 +20,7 @@ export type AppView = Readonly<{
   downloadDisabled: boolean;
   ride: Readonly<{
     isDisabled: boolean;
+    rewindDisabled: boolean;
     buttonLabel: string;
     isPressed: boolean;
     progress: number;
@@ -70,6 +71,7 @@ export const viewApp = (model: AppModel): AppView => {
     downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack || model.isTrackSmoothingPending,
     ride: Object.freeze({
       isDisabled: !isRouteLoaded,
+      rewindDisabled: !isRouteLoaded,
       buttonLabel: playback.buttonLabel,
       isPressed: playback.isPressed,
       progress,

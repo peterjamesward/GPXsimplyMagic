@@ -2,7 +2,7 @@ import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gp
 import type { OpenStreetMapRoad } from "./openStreetMap";
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
 
-export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
+export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -26,6 +26,7 @@ type RoadNode = RoadLeaf | RoadBranch;
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
   removeAnomalies: false,
   simplifyByTriangleArea: false,
+  minimumPointSpacing: false,
   alignToRoads: false,
   useDemElevations: false,
   minimumTurnRadius: false,
@@ -33,6 +34,7 @@ export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze
 });
 
 export const minimumTurnRadiusMeters = 3;
+export const maximumPointSpacingMeters = 10;
 export const smoothingSegmentFraction = 1 / 3;
 export const triangleAreaRemovalFraction = 0.05;
 
@@ -174,6 +176,39 @@ export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonl
   return removedIndices.size === 0
     ? points
     : Object.freeze(points.filter((_point, index) => !removedIndices.has(index)));
+};
+
+export const enforceMinimumPointSpacing = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
+  if (points.length < 2) return points;
+
+  const spaced: TrackPoint[] = [points[0]];
+  let insertedPoints = false;
+  for (let index = 1; index < points.length; index += 1) {
+    const start = points[index - 1];
+    const end = points[index];
+    const segmentLength = getTrackSegmentDistanceMeters(start, end);
+    const subdivisions = Math.floor((segmentLength + 1e-9) / maximumPointSpacingMeters) + 1;
+    if (subdivisions > 1) insertedPoints = true;
+
+    const rawLongitudeDelta = end.longitude - start.longitude;
+    const longitudeDelta = rawLongitudeDelta >= 180
+      ? rawLongitudeDelta - 360
+      : rawLongitudeDelta < -180
+        ? rawLongitudeDelta + 360
+        : rawLongitudeDelta;
+    for (let part = 1; part < subdivisions; part += 1) {
+      const ratio = part / subdivisions;
+      const longitude = start.longitude + longitudeDelta * ratio;
+      spaced.push(Object.freeze({
+        latitude: start.latitude + (end.latitude - start.latitude) * ratio,
+        longitude: longitude < -180 || longitude > 180 ? normalizeLongitude(longitude) : longitude,
+        elevationMeters: start.elevationMeters + (end.elevationMeters - start.elevationMeters) * ratio,
+      }));
+    }
+    spaced.push(end);
+  }
+
+  return insertedPoints ? Object.freeze(spaced) : points;
 };
 
 const toLocalRoadPoint = (point: Readonly<{ x: number; z: number }>, projection: TrackProjection) => Object.freeze({
@@ -535,6 +570,9 @@ export const smoothTrack = (
   }
   if (options.simplifyByTriangleArea) {
     points = removeSmallestAreaPoints(points);
+  }
+  if (options.minimumPointSpacing) {
+    points = enforceMinimumPointSpacing(points);
   }
   if (options.alignToRoads && context.roads !== undefined) {
     points = alignTrackPointsToRoads(points, context.roads, context.projection);

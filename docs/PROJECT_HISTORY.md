@@ -87,3 +87,7 @@ The recorded test and build results for the changes above are in their correspon
 51. **Remove obvious recorded-route anomalies.** Added this option first in the Course smoothing panel. Points with a horizontal direction change greater than 120° are removed one at a time, with the route rechecked after each removal and the operation applied before other corrections. The help popup reports the number detected on the original GPX before processing.
 
 52. **Simplify routes using 3D triangle area.** Added a second Course smoothing option that ranks each middle point by the 3D area of its surrounding triangle, removes the smallest candidates in one pass without adjacent removals, and caps the pass at 5% of the current route. It follows sharp-turn anomaly removal when both options are enabled.
+
+53. **Enforce minimum point spacing.** Added an option after Shape-preserving prune that inserts evenly spaced, linearly interpolated points whenever a route section is 10 m or longer, ensuring resulting horizontal gaps are strictly shorter than 10 m.
+
+54. **Keep a temporary Ride start point and pause on navigation.** Leaving the Ride tab now pauses playback; double-clicking a route point records its geographic location as the temporary Ride start, positions Ride there, and leaves it paused. The Ride controls include Rewind to return to that point and leave playback paused, remapping the remembered location when course smoothing changes the route.

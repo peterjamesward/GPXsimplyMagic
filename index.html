@@ -36,8 +36,13 @@
             </label>
             <label class="smoothing-option" for="smooth-triangle-area">
               <input id="smooth-triangle-area" type="checkbox" data-smoothing-option="simplifyByTriangleArea" disabled />
-              <span class="smoothing-option-copy"><strong>Simplify by triangle area</strong><small>Remove the least significant points · up to 5%</small></span>
+              <span class="smoothing-option-copy"><strong>Shape-preserving prune</strong><small>Remove the least significant points · up to 5%</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about triangle-area simplification" title="Ranks each point by the 3D area of the triangle formed with its adjacent points. Removes the smallest-area candidates first, in one pass, without removing adjacent points; at most 5% of the current route is removed.">i</span>
+            </label>
+            <label class="smoothing-option" for="smooth-minimum-point-spacing">
+              <input id="smooth-minimum-point-spacing" type="checkbox" data-smoothing-option="minimumPointSpacing" disabled />
+              <span class="smoothing-option-copy"><strong>Minimum point spacing</strong><small>Keep route point gaps under 10 m</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about minimum point spacing" title="Add new points as required so that there is never more than 10m spacing.">i</span>
             </label>
             <label class="smoothing-option" for="smooth-road-alignment">
               <input id="smooth-road-alignment" type="checkbox" data-smoothing-option="alignToRoads" disabled />
@@ -91,6 +96,7 @@
                     · AWS Terrarium elevation tiles
                   </div>
                   <div id="ride-controls" class="ride-controls" hidden>
+                    <button id="ride-rewind" class="ride-rewind" type="button" title="Rewind and play from the selected start point" aria-label="Rewind and play from the temporary start point" disabled>↶ Rewind</button>
                     <button id="ride-play" type="button" aria-pressed="false" aria-describedby="ride-readout" disabled>Start ride</button>
                     <label class="ride-seek" for="ride-progress"><span class="visually-hidden">Ride position along route</span><input id="ride-progress" type="range" min="0" max="1000" value="0" disabled /></label>
                     <label class="ride-speed-label" for="ride-speed">Speed

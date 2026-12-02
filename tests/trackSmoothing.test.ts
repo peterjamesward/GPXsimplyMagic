@@ -5,6 +5,7 @@ import {
   alignTrackPointsToRoads,
   applyDemElevations,
   defaultTrackSmoothingOptions,
+  enforceMinimumPointSpacing,
   enforceMinimumTurnRadius,
   getObviousAnomalyCount,
   getTrackPointTurnRadiusMeters,
@@ -66,6 +67,62 @@ describe("track smoothing", () => {
     expect(simplified).toHaveLength(points.length - 1);
     expect(removedIndices).toEqual([1]);
     expect(simplified).toContain(points[18]);
+  });
+
+  it("inserts evenly spaced linear points so every segment is shorter than ten metres", () => {
+    const metersPerDegree = (2 * Math.PI * 6_371_000) / 360;
+    const points = [
+      { latitude: 0, longitude: 0, elevationMeters: 10 },
+      { latitude: 0, longitude: 25 / metersPerDegree, elevationMeters: 35 },
+    ];
+
+    const spaced = enforceMinimumPointSpacing(points);
+
+    expect(spaced).toHaveLength(4);
+    expect(spaced.map((point) => point.elevationMeters)).toEqual([10, 18.333333333333332, 26.666666666666664, 35]);
+    expect(spaced.map((point) => point.longitude)).toEqual([
+      points[0].longitude,
+      points[0].longitude + (points[1].longitude - points[0].longitude) / 3,
+      points[0].longitude + (points[1].longitude - points[0].longitude) * 2 / 3,
+      points[1].longitude,
+    ]);
+    expect(spaced.slice(1).every((point, index) => getTrackSegmentDistanceMeters(spaced[index], point) < 10)).toBe(true);
+    expect(Object.isFrozen(spaced)).toBe(true);
+    expect(Object.isFrozen(spaced[1])).toBe(true);
+    expect(points).toHaveLength(2);
+  });
+
+  it("subdivides an exactly ten-metre segment and leaves shorter segments unchanged", () => {
+    const metersPerDegree = (2 * Math.PI * 6_371_000) / 360;
+    const exactlyTenMeters = [
+      { latitude: 0, longitude: 0, elevationMeters: 0 },
+      { latitude: 0, longitude: 10 / metersPerDegree, elevationMeters: 10 },
+    ];
+    const underTenMeters = [
+      { latitude: 0, longitude: 0, elevationMeters: 0 },
+      { latitude: 0, longitude: 9.9 / metersPerDegree, elevationMeters: 10 },
+    ];
+
+    const spacedTen = enforceMinimumPointSpacing(exactlyTenMeters);
+
+    expect(getTrackSegmentDistanceMeters(exactlyTenMeters[0], exactlyTenMeters[1])).toBeCloseTo(10, 10);
+    expect(spacedTen).toHaveLength(3);
+    expect(getTrackSegmentDistanceMeters(spacedTen[0], spacedTen[1])).toBeCloseTo(5, 6);
+    expect(getTrackSegmentDistanceMeters(spacedTen[1], spacedTen[2])).toBeCloseTo(5, 6);
+    expect(enforceMinimumPointSpacing(underTenMeters)).toBe(underTenMeters);
+  });
+
+  it("keeps interpolated points on the short path across the International Date Line", () => {
+    const points = [
+      { latitude: 0, longitude: 179.9999, elevationMeters: 0 },
+      { latitude: 0, longitude: -179.9999, elevationMeters: 30 },
+    ];
+
+    const spaced = enforceMinimumPointSpacing(points);
+
+    expect(spaced).toHaveLength(4);
+    expect(Math.abs(spaced[1].longitude)).toBeCloseTo(180, 3);
+    expect(spaced.slice(1).every((point, index) => getTrackSegmentDistanceMeters(spaced[index], point) < 10)).toBe(true);
   });
 
   it("keeps turns at 120 degrees and removes turns just beyond the threshold", () => {
@@ -275,6 +332,28 @@ describe("track smoothing", () => {
     });
     expect(adjusted.points.map((point) => point.elevationMeters)).toEqual([55, 55, 55]);
     expect(track.points.map((point) => point.elevationMeters)).toEqual([100, 110, 120]);
+  });
+
+  it("applies minimum spacing after shape-preserving pruning", () => {
+    const points = Array.from({ length: 21 }, (_point, index) => ({
+      latitude: 0,
+      longitude: (index * 10) / 111_320,
+      elevationMeters: 10,
+    }));
+    const track = createTrack(points);
+    const options = Object.freeze({
+      ...defaultTrackSmoothingOptions,
+      simplifyByTriangleArea: true,
+      minimumPointSpacing: true,
+    });
+    const projection = createTrackMeshData(track.points).projection;
+    const pruned = removeSmallestAreaPoints(track.points);
+
+    const smoothed = smoothTrack(track, options, { projection });
+
+    expect(smoothed.points).toEqual(enforceMinimumPointSpacing(pruned));
+    expect(smoothed.points.slice(1).every((point, index) => getTrackSegmentDistanceMeters(smoothed.points[index], point) < 10)).toBe(true);
+    expect(track.points).toHaveLength(21);
   });
 
   it("reuses an anchor projection so changed route points remain in the same scene frame", () => {

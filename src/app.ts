@@ -1,4 +1,5 @@
 import { getTrackSummary, type Track } from "./gpx";
+import { getTrackDistanceAtLocation, type RideStartLocation } from "./rideStartPoint";
 import {
   advanceRidePlayback,
   createRidePlaybackState,
@@ -36,6 +37,8 @@ export type AppModel = Readonly<{
   terrainVisible: boolean;
   isDraggingFile: boolean;
   playback: RidePlaybackState;
+  temporaryRideStartLocation: RideStartLocation | null;
+  temporaryRideStartDistanceMeters: number;
   status: AppStatus;
   viewerError: string | null;
 }>;
@@ -56,8 +59,8 @@ export type AppMessage =
   | Readonly<{ type: "RideActionActivated" }>
   | Readonly<{ type: "RideSpeedChanged"; speedKilometersPerHour: number }>
   | Readonly<{ type: "RideSeekChanged"; progress: number }>
-  | Readonly<{ type: "RideDistanceFocused"; distanceMeters: number }>
-  | Readonly<{ type: "RideStartedAtDistance"; distanceMeters: number }>
+  | Readonly<{ type: "RideStartPointSelected"; location: RideStartLocation; distanceMeters: number }>
+  | Readonly<{ type: "RideRewindRequested" }>
   | Readonly<{ type: "RideFrameElapsed"; elapsedSeconds: number }>
   | Readonly<{ type: "SetStatus"; message: string; isError?: boolean }>
   | Readonly<{ type: "ViewerFailed"; message: string }>
@@ -95,6 +98,8 @@ export const createAppModel = (terrainVisible = true): AppModel => Object.freeze
   terrainVisible,
   isDraggingFile: false,
   playback: createRidePlaybackState(),
+  temporaryRideStartLocation: null,
+  temporaryRideStartDistanceMeters: 0,
   status: Object.freeze({ message: "Ready when you are — open a GPX route.", isError: false }),
   viewerError: null,
 });
@@ -113,6 +118,7 @@ const hasTrackSmoothingOptions = (options: TrackSmoothingOptions): boolean => Ob
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
   left.removeAnomalies === right.removeAnomalies &&
   left.simplifyByTriangleArea === right.simplifyByTriangleArea &&
+  left.minimumPointSpacing === right.minimumPointSpacing &&
   left.alignToRoads === right.alignToRoads &&
   left.useDemElevations === right.useDemElevations &&
   left.minimumTurnRadius === right.minimumTurnRadius &&
@@ -146,6 +152,13 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         totalDistanceMeters,
         isLoadingTrack: false,
         playback,
+        temporaryRideStartLocation: message.track.points[0] === undefined
+          ? null
+          : Object.freeze({
+              latitude: message.track.points[0].latitude,
+              longitude: message.track.points[0].longitude,
+            }),
+        temporaryRideStartDistanceMeters: 0,
         status: status("Route loaded. Showing GPX-conformed terrain while elevation and map features load…"),
       }, [
         { type: "RenderTrack", track: message.track, requestId: message.requestId },
@@ -228,6 +241,13 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         : updated({
             ...model,
             processedTrack: message.track,
+            temporaryRideStartDistanceMeters: model.temporaryRideStartLocation === null
+              ? 0
+              : getTrackDistanceAtLocation(
+                  message.track.points,
+                  model.temporaryRideStartLocation,
+                  model.temporaryRideStartDistanceMeters,
+                ),
             isTrackSmoothingPending: false,
             status: status(hasTrackSmoothingOptions(model.trackSmoothingOptions)
               ? "Course corrections applied across all views."
@@ -263,14 +283,23 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         viewerError: message.message,
         isTrackSmoothingPending: false,
       });
-    case "SelectView":
+    case "SelectView": {
       if (message.view === model.activeView) {
         return unchanged(model);
       }
-      return updated({ ...model, activeView: message.view }, [
+      const leavingRide = model.activeView === "ride" && message.view !== "ride";
+      const playback = leavingRide
+        ? setRidePlaybackPlaying(model.playback, false, model.totalDistanceMeters)
+        : model.playback;
+      return updated({ ...model, activeView: message.view, playback }, [
+        ...(leavingRide ? [
+          { type: "ResetRideFrameClock" as const },
+          { type: "SetRidePaused" as const, paused: true },
+        ] : []),
         { type: "ActivateView", view: message.view },
         { type: "UpdateTerrainForZoom" },
       ]);
+    }
     case "SetTerrainVisibility":
       if (message.visible === model.terrainVisible) {
         return unchanged(model);
@@ -315,16 +344,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       ];
       return updated({ ...model, playback }, effects);
     }
-    case "RideDistanceFocused": {
-      if (model.track === null) {
-        return unchanged(model);
-      }
-      const playback = setRidePlaybackDistance(model.playback, message.distanceMeters, model.totalDistanceMeters);
-      return playback.distanceMeters === model.playback.distanceMeters
-        ? unchanged(model)
-        : updated({ ...model, playback }, [{ type: "SetRideDistance", distanceMeters: playback.distanceMeters }]);
-    }
-    case "RideStartedAtDistance": {
+    case "RideStartPointSelected": {
       if (model.track === null) {
         return unchanged(model);
       }
@@ -333,10 +353,38 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         message.distanceMeters,
         model.totalDistanceMeters,
       );
-      const playback = Object.freeze({ ...positionedPlayback, isPlaying: true });
+      const playback = setRidePlaybackPlaying(positionedPlayback, false, model.totalDistanceMeters);
+      const temporaryRideStartLocation = Object.freeze({
+        latitude: message.location.latitude,
+        longitude: message.location.longitude,
+      });
+      return updated({
+        ...model,
+        playback,
+        temporaryRideStartLocation,
+        temporaryRideStartDistanceMeters: playback.distanceMeters,
+      }, [
+        { type: "ResetRideFrameClock" },
+        { type: "SetRidePaused", paused: true },
+        { type: "SetRideDistance", distanceMeters: playback.distanceMeters },
+      ]);
+    }
+    case "RideRewindRequested": {
+      if (model.track === null) {
+        return unchanged(model);
+      }
+      const playback = setRidePlaybackPlaying(
+        setRidePlaybackDistance(
+          model.playback,
+          model.temporaryRideStartDistanceMeters,
+          model.totalDistanceMeters,
+        ),
+        false,
+        model.totalDistanceMeters,
+      );
       return updated({ ...model, playback }, [
         { type: "ResetRideFrameClock" },
-        { type: "SetRidePaused", paused: false },
+        { type: "SetRidePaused", paused: true },
         { type: "SetRideDistance", distanceMeters: playback.distanceMeters },
       ]);
     }
