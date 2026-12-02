@@ -2,7 +2,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { Map as MapLibreMap, NavigationControl, setWorkerUrl, type GeoJSONSource } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import type { TrackPoint } from "./gpx";
-import type { AnalysisRouteOverlay } from "./analysisOverlay";
+import { analysisSelectionColor, type AnalysisRouteOverlay } from "./analysisOverlay";
 import { getContinuousLongitudes } from "./trackGeometry";
 import { getMapErrorMessage } from "./mapErrorMessage";
 import { terrainSourceOptions } from "./terrainSource";
@@ -28,11 +28,11 @@ const createRouteFeature = (points: readonly TrackPoint[]) => {
 
 const createAnalysisFeatures = (overlays: readonly AnalysisRouteOverlay[]) => ({
   type: "FeatureCollection" as const,
-  features: overlays.filter(({ points }) => points.length >= 2).map(({ id, color, kind, points }) => {
+  features: overlays.filter(({ points }) => points.length >= 2).map(({ id, color, points }) => {
     const longitudes = getContinuousLongitudes(points);
     return {
       type: "Feature" as const,
-      properties: { id, color, kind },
+      properties: { id, color },
       geometry: {
         type: "LineString" as const,
         coordinates: points.map((point, index) => [longitudes[index], point.latitude]),
@@ -103,25 +103,27 @@ export const createTerrainMap = (container: HTMLElement, errorMessage: HTMLEleme
     });
     map.addSource(analysisSourceId, { type: "geojson", data: createAnalysisFeatures(pendingOverlays) });
     map.addLayer({
-      id: "route-analysis-preview-line",
+      id: "route-analysis-overlay-line",
       type: "line",
       source: analysisSourceId,
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: {
-        "line-color": ["get", "color"],
-        "line-width": ["match", ["get", "kind"], "preview", 9, 3],
-        "line-opacity": ["match", ["get", "kind"], "preview", 0.9, 0.95],
-      },
+      paint: { "line-color": ["get", "color"], "line-width": 3, "line-opacity": 0.95 },
     });
     map.addSource(selectedSectionSourceId, { type: "geojson", data: createSelectionFeatures(pendingSelection) });
+    map.addLayer({
+      id: "route-analysis-selection-casing",
+      type: "line",
+      source: selectedSectionSourceId,
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": "#10231f", "line-width": 14, "line-opacity": 0.98 },
+    });
     map.addLayer({
       id: "route-analysis-selection-line",
       type: "line",
       source: selectedSectionSourceId,
       layout: { "line-cap": "round", "line-join": "round" },
-      paint: { "line-color": "#fff16a", "line-width": 9, "line-opacity": 0.9 },
+      paint: { "line-color": analysisSelectionColor, "line-width": 8, "line-opacity": 1 },
     });
-    map.moveLayer("route-analysis-preview-line");
     styleLoaded = true;
   });
   map.on("error", (event) => {

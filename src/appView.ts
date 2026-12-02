@@ -23,7 +23,6 @@ export type AppView = Readonly<{
   routeAnalysis: RouteAnalysis | null;
   routeSectionCorrections: readonly TrackSectionCorrection[];
   selectedAnalysisSectionId: string | null;
-  hoveredAnalysisRecommendationId: string | null;
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -81,7 +80,6 @@ export const viewApp = (model: AppModel): AppView => {
     routeAnalysis: model.routeAnalysis,
     routeSectionCorrections: model.routeSectionCorrections,
     selectedAnalysisSectionId: model.selectedAnalysisSectionId,
-    hoveredAnalysisRecommendationId: model.hoveredAnalysisRecommendationId,
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,

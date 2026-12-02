@@ -1,5 +1,9 @@
 import { getTrackSummary, type Track } from "./gpx";
-import { getTrackDistanceAtLocation, type RideStartLocation } from "./rideStartPoint";
+import {
+  getTrackDistanceAtLocation,
+  getTrackLocationAtDistance,
+  type RideStartLocation,
+} from "./rideStartPoint";
 import {
   advanceRidePlayback,
   createRidePlaybackState,
@@ -42,7 +46,6 @@ export type AppModel = Readonly<{
   routeAnalysis: RouteAnalysis | null;
   routeSectionCorrections: readonly TrackSectionCorrection[];
   selectedAnalysisSectionId: string | null;
-  hoveredAnalysisRecommendationId: string | null;
   trackSmoothingError: string | null;
   isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
@@ -63,7 +66,7 @@ export type AppMessage =
   | Readonly<{ type: "TrackParsed"; requestId: number; track: Track; fileName: string }>
   | Readonly<{ type: "RouteAnalysisUpdated"; requestId: number; analysis: RouteAnalysis }>
   | Readonly<{ type: "AnalysisSectionSelected"; sectionId: string | null }>
-  | Readonly<{ type: "AnalysisRecommendationHovered"; recommendationId: string | null }>
+  | Readonly<{ type: "AnalysisRecommendationSelected"; recommendationId: string }>
   | Readonly<{ type: "AnalysisRecommendationToggled"; recommendationId: string }>
   | Readonly<{ type: "RouteSectionCorrectionsComputed"; requestId: number; sourceTrack: Track; corrections: readonly TrackSectionCorrection[]; previousCorrections: readonly TrackSectionCorrection[]; track: Track }>
   | Readonly<{ type: "RouteSectionCorrectionsRendered"; requestId: number; sourceTrack: Track; corrections: readonly TrackSectionCorrection[]; track: Track }>
@@ -122,7 +125,6 @@ export const createAppModel = (terrainVisible = true): AppModel => Object.freeze
   routeAnalysis: null,
   routeSectionCorrections: Object.freeze([]),
   selectedAnalysisSectionId: null,
-  hoveredAnalysisRecommendationId: null,
   trackSmoothingError: null,
   isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
@@ -188,6 +190,34 @@ const clampSpiralFitParameter = (parameter: SpiralFitParameter, value: number): 
   return Math.max(min, Math.min(max, value));
 };
 
+const selectRideStartPoint = (
+  model: AppModel,
+  location: RideStartLocation,
+  distanceMeters: number,
+): AppUpdate => {
+  if (model.track === null) return unchanged(model);
+  const positionedPlayback = setRidePlaybackDistance(
+    model.playback,
+    distanceMeters,
+    model.totalDistanceMeters,
+  );
+  const playback = setRidePlaybackPlaying(positionedPlayback, false, model.totalDistanceMeters);
+  const temporaryRideStartLocation = Object.freeze({
+    latitude: location.latitude,
+    longitude: location.longitude,
+  });
+  return updated({
+    ...model,
+    playback,
+    temporaryRideStartLocation,
+    temporaryRideStartDistanceMeters: playback.distanceMeters,
+  }, [
+    { type: "ResetRideFrameClock" },
+    { type: "SetRidePaused", paused: true },
+    { type: "SetRideDistance", distanceMeters: playback.distanceMeters },
+  ]);
+};
+
 export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
   switch (message.type) {
     case "OpenTrackRequested": {
@@ -200,7 +230,6 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         routeAnalysis: null,
         routeSectionCorrections: Object.freeze([]),
         selectedAnalysisSectionId: null,
-        hoveredAnalysisRecommendationId: null,
         status: status(`Reading ${message.file.name}…`),
       }, [{ type: "ReadTrackFile", file: message.file, requestId }]);
     }
@@ -218,7 +247,6 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         routeAnalysis: null,
         routeSectionCorrections: Object.freeze([]),
         selectedAnalysisSectionId: null,
-        hoveredAnalysisRecommendationId: null,
         anomalousPointCount: getObviousAnomalyCount(message.track.points),
         trackSmoothingError: null,
         isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
@@ -264,14 +292,27 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return message.sectionId === model.selectedAnalysisSectionId
         ? unchanged(model)
         : updated({ ...model, selectedAnalysisSectionId: message.sectionId });
-    case "AnalysisRecommendationHovered":
+    case "AnalysisRecommendationSelected": {
+      if (model.track === null || model.routeAnalysis === null) return unchanged(model);
+      const recommendation = model.routeAnalysis.recommendations.find(({ id }) => id === message.recommendationId);
       if (
-        message.recommendationId !== null &&
-        !model.routeAnalysis?.recommendations.some(({ id }) => id === message.recommendationId)
+        recommendation?.sectionId === null ||
+        recommendation === undefined ||
+        recommendation.sectionStartMeters === null
       ) return unchanged(model);
-      return message.recommendationId === model.hoveredAnalysisRecommendationId
-        ? unchanged(model)
-        : updated({ ...model, hoveredAnalysisRecommendationId: message.recommendationId });
+      const location = getTrackLocationAtDistance(model.track.points, recommendation.sectionStartMeters);
+      if (location === null) return unchanged(model);
+      const displayedTrack = model.processedTrack ?? model.track;
+      const distanceMeters = getTrackDistanceAtLocation(
+        displayedTrack.points,
+        location,
+        recommendation.sectionStartMeters,
+      );
+      return selectRideStartPoint({
+        ...model,
+        selectedAnalysisSectionId: recommendation.sectionId,
+      }, location, distanceMeters);
+    }
     case "AnalysisRecommendationToggled": {
       if (model.track === null || model.routeAnalysis === null || model.isTrackSmoothingPending) return unchanged(model);
       const recommendation = model.routeAnalysis.recommendations.find(({ id }) => id === message.recommendationId);
@@ -285,7 +326,6 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         ...model,
         routeSectionCorrections,
         selectedAnalysisSectionId: recommendation.sectionId,
-        hoveredAnalysisRecommendationId: null,
         isTrackSmoothingPending: true,
         trackSmoothingError: null,
       }, [{
@@ -553,29 +593,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({ ...model, playback }, effects);
     }
     case "RideStartPointSelected": {
-      if (model.track === null) {
-        return unchanged(model);
-      }
-      const positionedPlayback = setRidePlaybackDistance(
-        model.playback,
-        message.distanceMeters,
-        model.totalDistanceMeters,
-      );
-      const playback = setRidePlaybackPlaying(positionedPlayback, false, model.totalDistanceMeters);
-      const temporaryRideStartLocation = Object.freeze({
-        latitude: message.location.latitude,
-        longitude: message.location.longitude,
-      });
-      return updated({
-        ...model,
-        playback,
-        temporaryRideStartLocation,
-        temporaryRideStartDistanceMeters: playback.distanceMeters,
-      }, [
-        { type: "ResetRideFrameClock" },
-        { type: "SetRidePaused", paused: true },
-        { type: "SetRideDistance", distanceMeters: playback.distanceMeters },
-      ]);
+      return selectRideStartPoint(model, message.location, message.distanceMeters);
     }
     case "RideRewindRequested": {
       if (model.track === null) {

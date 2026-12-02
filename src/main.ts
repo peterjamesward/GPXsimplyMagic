@@ -14,8 +14,8 @@ import {
 } from "./cameraControls";
 import { parseGpx, type Track } from "./gpx";
 import {
-  analysisOptionColors,
   createAnalysisRouteOverlay,
+  createAnalysisSectionSelection,
   createProfileRoutePoints,
   getCorrespondingTrackSectionPoints,
   getTrackSectionPoints,
@@ -72,14 +72,13 @@ import { renderAnomalyHelp, renderRideControls, renderRouteAnalysis, renderSpira
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
 import {
+  applyTrackSectionCorrection,
   applyTrackSectionCorrections,
   smoothTrack,
-  type TrackSmoothingContext,
   type TrackSmoothingOption,
 } from "./trackSmoothing";
 import { SpiralFitError, type SpiralFitParameter } from "./trackSpiralFit";
-import { analyzeRoute, type RouteAnalysisStatus, type RouteElevationStatus } from "./routeAnalysis";
-import { getRecommendationCorrection } from "./routeAnalysis";
+import { analyzeRoute, getRecommendationCorrection, type RouteAnalysisStatus, type RouteElevationStatus } from "./routeAnalysis";
 import "./styles.css";
 
 type TerrainMap = ReturnType<typeof import("./maplibreTerrain").createTerrainMap>;
@@ -245,9 +244,7 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   });
   renderSpiralFitControls(spiralFitControlElements, view);
   renderAnomalyHelp(anomalyHelp, view.anomalousPointCount);
-  if (message?.type !== "AnalysisRecommendationHovered") {
-    renderRouteAnalysis(routeAnalysisElement, view.routeAnalysis, view);
-  }
+  renderRouteAnalysis(routeAnalysisElement, view.routeAnalysis, view);
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);
@@ -616,11 +613,6 @@ const initializeViewer = async (): Promise<void> => {
       let analysisMapStatus: RouteAnalysisStatus = "loading";
       let analysisElevationStatus: RouteElevationStatus = "not-loaded";
       const baseGeometry = createTrackMeshData(track.points);
-      const getCorrectionContext = (): TrackSmoothingContext => ({
-        projection: baseGeometry.projection,
-        roads: activeTerrainFeatures.roads,
-        elevationAt: bestTerrainDem?.elevationAt,
-      });
       let previousAnalysisKey = "";
       synchronizeAnalysisOverlays = (): void => {
         const current = model();
@@ -628,8 +620,10 @@ const initializeViewer = async (): Promise<void> => {
           revision: analysisOverlayRevision,
           trackRequestId: current.trackRequestId,
           selected: current.selectedAnalysisSectionId,
-          hovered: current.hoveredAnalysisRecommendationId,
           corrections: current.routeSectionCorrections.map(({ id }) => id),
+          spiralFitParameters: current.spiralFitParameters,
+          correctionsPending: current.isTrackSmoothingPending,
+          hasRenderedCorrections: current.processedTrack !== null && current.processedTrack !== track,
           hasAnalysis: current.routeAnalysis !== null,
         });
         if (analysisKey === previousAnalysisKey) return;
@@ -637,6 +631,9 @@ const initializeViewer = async (): Promise<void> => {
         const analysis = current.routeAnalysis;
         const selectedSection = analysis?.sections.find(({ id }) => id === current.selectedAnalysisSectionId);
         const selectedRecommendation = analysis?.recommendations.find(({ sectionId }) => sectionId === current.selectedAnalysisSectionId);
+        const selectedCorrection = selectedRecommendation === undefined
+          ? null
+          : getRecommendationCorrection(selectedRecommendation);
         const selectedRange = selectedRecommendation !== undefined &&
           selectedRecommendation.sectionStartMeters !== null && selectedRecommendation.sectionEndMeters !== null
           ? Object.freeze({
@@ -653,13 +650,36 @@ const initializeViewer = async (): Promise<void> => {
           current.routeSectionCorrections.length > 0 &&
           current.processedTrack !== null &&
           current.processedTrack !== track;
-        const selectedPoints = selectedRange === null
+        const selectedCorrectionIsApplied = selectedCorrection !== null &&
+          current.routeSectionCorrections.some(({ id }) => id === selectedCorrection.id);
+        const visibleSelectedRange = selectedCorrectionIsApplied ? null : selectedRange;
+        let selectedPoints = visibleSelectedRange === null
           ? Object.freeze([])
           : correctionsAreRendered && current.processedTrack !== null
-            ? getCorrespondingTrackSectionPoints(track.points, current.processedTrack.points, selectedRange) ??
-              getTrackSectionPoints(track.points, selectedRange)
-            : getTrackSectionPoints(track.points, selectedRange);
-        const hovered = analysis?.recommendations.find(({ id }) => id === current.hoveredAnalysisRecommendationId);
+            ? getCorrespondingTrackSectionPoints(track.points, current.processedTrack.points, visibleSelectedRange) ??
+              getTrackSectionPoints(track.points, visibleSelectedRange)
+            : getTrackSectionPoints(track.points, visibleSelectedRange);
+        let selectedProfilePoints: ReturnType<typeof createProfileRoutePoints> | null = null;
+        let selectionPreviewError: string | null = null;
+        if (visibleSelectedRange !== null && selectedCorrection !== null) {
+          try {
+            const previewTrack = applyTrackSectionCorrection(track, selectedCorrection, {
+              projection: baseGeometry.projection,
+              roads: activeTerrainFeatures.roads,
+              ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
+            }, current.spiralFitParameters);
+            const selection = createAnalysisSectionSelection(track.points, previewTrack.points, visibleSelectedRange);
+            if (selection === null) {
+              throw new Error("The proposed route could not be matched to this recommendation section.");
+            }
+            selectedPoints = selection.points;
+            selectedProfilePoints = selection.profilePoints;
+          } catch (error) {
+            selectedPoints = Object.freeze([]);
+            selectedProfilePoints = Object.freeze([]);
+            selectionPreviewError = error instanceof Error ? error.message : "Unable to create the proposed route preview.";
+          }
+        }
         const overlays: AnalysisRouteOverlay[] = [];
         const importedProfilePoints = correctionsAreRendered ? createProfileRoutePoints(track.points) : null;
         if (correctionsAreRendered) {
@@ -667,8 +687,6 @@ const initializeViewer = async (): Promise<void> => {
             const original = createAnalysisRouteOverlay(
               `original:${correction.id}`,
               originalRouteOverlayColor,
-              "original",
-              track.points,
               track.points,
               {
                 startDistanceMeters: correction.sectionStartMeters,
@@ -679,45 +697,19 @@ const initializeViewer = async (): Promise<void> => {
             if (original !== null) overlays.push(original);
           });
         }
-        const hoveredCorrection = hovered === undefined ? null : getRecommendationCorrection(hovered);
-        const hoveredCorrectionIsRendered = hoveredCorrection !== null && correctionsAreRendered &&
-          current.routeSectionCorrections.some(({ id }) => id === hoveredCorrection.id);
-        if (hoveredCorrection !== null && !hoveredCorrectionIsRendered) {
-          try {
-            const candidateCorrections = current.routeSectionCorrections.some(({ id }) => id === hoveredCorrection.id)
-              ? current.routeSectionCorrections
-              : [...current.routeSectionCorrections, hoveredCorrection];
-            const candidate = applyTrackSectionCorrections(
-              track,
-              candidateCorrections,
-              getCorrectionContext(),
-              current.spiralFitParameters,
-            );
-            const candidateProfilePoints = createProfileRoutePoints(candidate.points);
-            const preview = createAnalysisRouteOverlay(
-              hoveredCorrection.id,
-              analysisOptionColors[hoveredCorrection.option],
-              "preview",
-              track.points,
-              candidate.points,
-              {
-                startDistanceMeters: hoveredCorrection.sectionStartMeters,
-                endDistanceMeters: hoveredCorrection.sectionEndMeters,
-              },
-              candidateProfilePoints,
-            );
-            if (preview !== null) overlays.push(preview);
-          } catch {
-            // An infeasible preview is omitted; applying it reports the fitting error.
-          }
-        }
         routeRenderer.setAnalysisOverlays(overlays, selectedPoints);
         mapController?.setAnalysisOverlays(overlays, selectedPoints);
-        profileView?.setAnalysisOverlays(overlays, selectedRange);
+        profileView?.setAnalysisOverlays(overlays, visibleSelectedRange, selectedProfilePoints);
         analysisSelectionLabel.hidden = selectedRange === null;
         analysisSelectionLabel.textContent = selectedRange === null
           ? ""
-          : `Highlighted ${selectedRecommendation === undefined ? "report section" : "recommendation"} · ${(selectedRange.startDistanceMeters / 1000).toFixed(1)}–${(selectedRange.endDistanceMeters / 1000).toFixed(1)} km`;
+          : selectionPreviewError !== null
+            ? `Preview unavailable: ${selectionPreviewError}`
+            : selectedCorrection !== null && selectedRecommendation !== undefined
+              ? selectedCorrectionIsApplied
+                ? `Applied: ${selectedRecommendation.title} · original route shown for comparison · ${(selectedRange.startDistanceMeters / 1000).toFixed(1)}–${(selectedRange.endDistanceMeters / 1000).toFixed(1)} km`
+                : `Preview: ${selectedRecommendation.title} · ${(selectedRange.startDistanceMeters / 1000).toFixed(1)}–${(selectedRange.endDistanceMeters / 1000).toFixed(1)} km`
+              : `Highlighted report section · ${(selectedRange.startDistanceMeters / 1000).toFixed(1)}–${(selectedRange.endDistanceMeters / 1000).toFixed(1)} km`;
       };
       const refreshRouteAnalysis = (): void => {
         analysisOverlayRevision += 1;
@@ -1306,29 +1298,25 @@ const initializeViewer = async (): Promise<void> => {
       if (action !== undefined) {
         const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === action);
         if (recommendation?.sectionId !== null && recommendation?.sectionId !== undefined) {
+          dispatch({ type: "AnalysisRecommendationSelected", recommendationId: action });
           focusAnalysisSection(recommendation.sectionId);
         }
         dispatch({ type: "AnalysisRecommendationToggled", recommendationId: action });
+        return;
+      }
+      const recommendationId = event.target.closest<HTMLButtonElement>("[data-analysis-recommendation-select]")?.dataset.analysisRecommendationSelect;
+      if (recommendationId !== undefined) {
+        const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === recommendationId);
+        dispatch({ type: "AnalysisRecommendationSelected", recommendationId });
+        if (recommendation?.sectionId !== null && recommendation?.sectionId !== undefined) {
+          focusAnalysisSection(recommendation.sectionId);
+        }
         return;
       }
       const sectionId = event.target.closest<HTMLButtonElement>("[data-analysis-section-id]")?.dataset.analysisSectionId;
       if (sectionId !== undefined && sectionId.length > 0) {
         dispatch({ type: "AnalysisSectionSelected", sectionId });
         focusAnalysisSection(sectionId);
-      }
-    });
-    routeAnalysisElement.addEventListener("pointerover", (event: PointerEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const recommendation = event.target.closest<HTMLElement>("[data-analysis-recommendation]");
-      if (recommendation !== null) {
-        dispatch({ type: "AnalysisRecommendationHovered", recommendationId: recommendation.dataset.analysisRecommendation ?? null });
-      }
-    });
-    routeAnalysisElement.addEventListener("pointerout", (event: PointerEvent) => {
-      if (!(event.target instanceof Element)) return;
-      const recommendation = event.target.closest<HTMLElement>("[data-analysis-recommendation]");
-      if (recommendation !== null && !recommendation.contains(event.relatedTarget as Node | null)) {
-        dispatch({ type: "AnalysisRecommendationHovered", recommendationId: null });
       }
     });
     const spiralFitParameterControls: readonly Readonly<{ input: HTMLInputElement; parameter: SpiralFitParameter }>[] = [

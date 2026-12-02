@@ -1,6 +1,5 @@
 import { getTrackSegmentDistanceMeters, type TrackPoint } from "./gpx";
 import type { TrackRoutePoint } from "./trackGeometry";
-import type { TrackSectionCorrectionOption } from "./trackSmoothing";
 
 export type AnalysisDistanceRange = Readonly<{
   startDistanceMeters: number;
@@ -10,24 +9,17 @@ export type AnalysisDistanceRange = Readonly<{
 export type AnalysisRouteOverlay = Readonly<{
   id: string;
   color: string;
-  kind: "preview" | "original";
+  points: readonly TrackPoint[];
+  profilePoints: readonly TrackRoutePoint[];
+}>;
+
+export type AnalysisSectionSelection = Readonly<{
   points: readonly TrackPoint[];
   profilePoints: readonly TrackRoutePoint[];
 }>;
 
 export const originalRouteOverlayColor = "#ff5d73";
-
-export const analysisOptionColors: Readonly<Record<TrackSectionCorrectionOption, string>> = Object.freeze({
-  removeAnomalies: "#fb7185",
-  simplifyByTriangleArea: "#c084fc",
-  minimumPointSpacing: "#38bdf8",
-  alignToRoads: "#34d399",
-  useDemElevations: "#60a5fa",
-  minimumTurnRadius: "#f97316",
-  fitStraightsAndSpirals: "#fbbf24",
-  smoothHairpin: "#fb923c",
-  smoothGradient: "#f472b6",
-});
+export const analysisSelectionColor = "#46f2d5";
 
 export const getTrackSectionPoints = (
   points: readonly TrackPoint[],
@@ -93,20 +85,17 @@ export const getCorrespondingTrackSectionPoints = (
 export const createAnalysisRouteOverlay = (
   id: string,
   color: string,
-  kind: AnalysisRouteOverlay["kind"],
   sourcePoints: readonly TrackPoint[],
-  transformedPoints: readonly TrackPoint[],
   range: AnalysisDistanceRange,
-  profilePoints: readonly TrackRoutePoint[] = createProfileRoutePoints(transformedPoints),
+  profilePoints: readonly TrackRoutePoint[] = createProfileRoutePoints(sourcePoints),
 ): AnalysisRouteOverlay | null => {
-  const indices = getCorrespondingTrackSectionIndices(sourcePoints, transformedPoints, range);
+  const indices = getTrackSectionIndices(sourcePoints, range);
   if (indices === null) return null;
   const [startIndex, endIndex] = indices;
   return Object.freeze({
     id,
     color,
-    kind,
-    points: Object.freeze(transformedPoints.slice(startIndex, endIndex + 1)),
+    points: Object.freeze(sourcePoints.slice(startIndex, endIndex + 1)),
     profilePoints: Object.freeze(profilePoints.slice(startIndex, endIndex + 1)),
   });
 };
@@ -130,6 +119,21 @@ export const createProfileRoutePoints = (points: readonly TrackPoint[]): readonl
       altitudeMeters: point.elevationMeters,
     });
   }));
+};
+
+export const createAnalysisSectionSelection = (
+  sourcePoints: readonly TrackPoint[],
+  displayedPoints: readonly TrackPoint[],
+  range: AnalysisDistanceRange,
+): AnalysisSectionSelection | null => {
+  const indices = getCorrespondingTrackSectionIndices(sourcePoints, displayedPoints, range);
+  if (indices === null) return null;
+  const [startIndex, endIndex] = indices;
+  const displayedProfilePoints = createProfileRoutePoints(displayedPoints);
+  return Object.freeze({
+    points: Object.freeze(displayedPoints.slice(startIndex, endIndex + 1)),
+    profilePoints: Object.freeze(displayedProfilePoints.slice(startIndex, endIndex + 1)),
+  });
 };
 
 export const getProfileSectionPoints = (

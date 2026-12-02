@@ -157,6 +157,7 @@ button, input { font: inherit; }
 #route-analysis .route-analysis-caveat { color: #c4b995; }
 .route-analysis-recommendations, .route-analysis-sections ul { margin: 7px 0 0; padding: 0; list-style: none; }
 .route-analysis-recommendation { margin: 8px 0; padding: 8px; border: 1px solid rgba(174, 206, 193, 0.16); border-radius: 6px; background: rgba(11, 17, 18, 0.24); }
+.route-analysis-recommendation.is-selected { border-color: rgba(70, 242, 213, 0.8); background: rgba(70, 242, 213, 0.1); box-shadow: inset 3px 0 #46f2d5; }
 .route-analysis-item { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
 .route-analysis-item h4 { margin: 0; color: #e4ece7; font-size: 14px; font-weight: 650; line-height: 1.35; }
 .route-analysis-item p { margin: 4px 0 !important; }

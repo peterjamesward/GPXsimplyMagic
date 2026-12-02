@@ -4,6 +4,7 @@ import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
 import { defaultSpiralFitParameters } from "../src/trackSpiralFit";
 import { analyzeRoute } from "../src/routeAnalysis";
+import { getTrackDistanceAtLocation, getTrackLocationAtDistance } from "../src/rideStartPoint";
 
 const track: Track = Object.freeze({
   name: "Test route",
@@ -78,11 +79,9 @@ describe("Elm-style application state", () => {
     const selected = updateApp(model, { type: "AnalysisSectionSelected", sectionId: recommendation.sectionId });
     expect(selected.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
     model = selected.model;
-    model = updateApp(model, { type: "AnalysisRecommendationHovered", recommendationId: recommendation.id }).model;
     const applied = updateApp(model, { type: "AnalysisRecommendationToggled", recommendationId: recommendation.id });
     expect(applied.model.routeSectionCorrections.map(({ id }) => id)).toEqual([recommendation.id]);
     expect(applied.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
-    expect(applied.model.hoveredAnalysisRecommendationId).toBeNull();
     expect(applied.model.isTrackSmoothingPending).toBe(true);
     expect(applied.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections", corrections: applied.model.routeSectionCorrections });
 
@@ -113,6 +112,66 @@ describe("Elm-style application state", () => {
     expect(removed.model.routeSectionCorrections).toEqual([]);
     expect(removed.model.isTrackSmoothingPending).toBe(true);
     expect(removed.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections", corrections: [] });
+  });
+
+  it("sets the paused Ride start to the beginning of a selected recommendation", () => {
+    const denseTrack: Track = Object.freeze({
+      name: "Dense route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: Math.sin(index / 5),
+      }))),
+    });
+    let model = updateApp(createAppModel(), {
+      type: "TrackParsed",
+      requestId: 0,
+      track: denseTrack,
+      fileName: "dense.gpx",
+    }).model;
+    const analysis = analyzeRoute(denseTrack);
+    const sourceRecommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(sourceRecommendation).toBeDefined();
+    if (sourceRecommendation === undefined) return;
+    const startDistanceMeters = 55;
+    const recommendation = Object.freeze({
+      ...sourceRecommendation,
+      sectionId: "test-recommendation-section",
+      sectionStartMeters: startDistanceMeters,
+      sectionEndMeters: 120,
+    });
+    const routeAnalysis = Object.freeze({
+      ...analysis,
+      recommendations: Object.freeze([recommendation]),
+    });
+    model = updateApp(model, {
+      type: "RouteAnalysisUpdated",
+      requestId: model.trackRequestId,
+      analysis: routeAnalysis,
+    }).model;
+    model = updateApp(model, { type: "SelectView", view: "ride" }).model;
+    model = updateApp(model, { type: "RideActionActivated" }).model;
+
+    const selected = updateApp(model, {
+      type: "AnalysisRecommendationSelected",
+      recommendationId: recommendation.id,
+    });
+    const expectedLocation = getTrackLocationAtDistance(denseTrack.points, startDistanceMeters);
+    expect(expectedLocation).not.toBeNull();
+    if (expectedLocation === null) return;
+    const expectedDistance = getTrackDistanceAtLocation(denseTrack.points, expectedLocation, startDistanceMeters);
+
+    expect(selected.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    expect(selected.model.temporaryRideStartLocation).toEqual(expectedLocation);
+    expect(selected.model.temporaryRideStartDistanceMeters).toBeCloseTo(expectedDistance, 4);
+    expect(selected.model.playback.distanceMeters).toBeCloseTo(expectedDistance, 4);
+    expect(selected.model.playback.isPlaying).toBe(false);
+    expect(selected.model.routeSectionCorrections).toEqual([]);
+    expect(selected.effects).toEqual([
+      { type: "ResetRideFrameClock" },
+      { type: "SetRidePaused", paused: true },
+      { type: "SetRideDistance", distanceMeters: selected.model.playback.distanceMeters },
+    ]);
   });
 
   it("pauses on every first activation, including after speed changes and resume", () => {

@@ -1,7 +1,6 @@
 import type { AppView } from "./appView";
 import type { RouteAnalysis, RouteAnalysisRecommendation } from "./routeAnalysis";
 import { getRecommendationCorrection } from "./routeAnalysis";
-import { analysisOptionColors } from "./analysisOverlay";
 
 export type RideControlElements = Readonly<{
   rewindButton: HTMLButtonElement;
@@ -49,19 +48,13 @@ const getElevationAnalysisText = (analysis: RouteAnalysis): string => {
 const renderRecommendation = (parent: HTMLElement, recommendation: RouteAnalysisRecommendation, view: AppView): void => {
   const item = document.createElement("li");
   item.className = "route-analysis-recommendation";
-  item.dataset.analysisRecommendation = recommendation.id;
+  item.classList.toggle("is-selected", recommendation.sectionId === view.selectedAnalysisSectionId);
   const content = document.createElement("button");
   content.type = "button";
   content.className = "route-analysis-item";
   content.dataset.analysisSectionId = recommendation.sectionId ?? "";
+  content.dataset.analysisRecommendationSelect = recommendation.id;
   content.setAttribute("aria-pressed", String(recommendation.sectionId === view.selectedAnalysisSectionId));
-  if (recommendation.option !== null) {
-    const swatch = document.createElement("span");
-    swatch.className = "route-analysis-color";
-    swatch.style.setProperty("--recommendation-color", analysisOptionColors[recommendation.option]);
-    swatch.setAttribute("aria-hidden", "true");
-    content.append(swatch);
-  }
   appendTextElement(content, "h4", recommendation.title);
   if (recommendation.sectionStartMeters !== null && recommendation.sectionEndMeters !== null) {
     appendTextElement(

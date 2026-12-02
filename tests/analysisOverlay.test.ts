@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createAnalysisRouteOverlay,
+  createAnalysisSectionSelection,
   createProfileRoutePoints,
   getProfileSectionPoints,
   getTrackSectionPoints,
@@ -29,25 +30,44 @@ describe("route-analysis overlays", () => {
     expect(points).toHaveLength(5);
   });
 
-  it("keeps transformed preview bounds attached to the original section endpoints", () => {
+  it("keeps the imported route section as a comparison overlay after a correction", () => {
     const section = Object.freeze({ startDistanceMeters: 100, endDistanceMeters: 300 });
-    const originalSection = getTrackSectionPoints(points, section);
-    const detour = Object.freeze({ latitude: 51.001, longitude: 0.0015, elevationMeters: 101 });
-    const transformed = Object.freeze([...points.slice(0, 2), detour, ...points.slice(2)]);
-    const overlay = createAnalysisRouteOverlay("preview", "#00ff00", "preview", points, transformed, section);
-
-    expect(overlay?.points[0]).toBe(originalSection[0]);
-    expect(overlay?.points.at(-1)).toBe(originalSection.at(-1));
-    expect(overlay?.points).toContain(detour);
-    expect(overlay?.kind).toBe("preview");
-    expect(overlay?.profilePoints).toHaveLength(overlay?.points.length ?? 0);
-  });
-
-  it("can overlay the imported section after the transformed route is applied", () => {
-    const section = Object.freeze({ startDistanceMeters: 100, endDistanceMeters: 300 });
-    const overlay = createAnalysisRouteOverlay("original", "#ff5d73", "original", points, points, section);
+    const transformedPoint = Object.freeze({ latitude: 51.0012, longitude: 0.0017, elevationMeters: 108 });
+    const transformedPoints = Object.freeze([
+      points[0],
+      points[1],
+      transformedPoint,
+      points[2],
+      points[3],
+      points[4],
+    ]);
+    const overlay = createAnalysisRouteOverlay("original", "#ff5d73", points, section);
 
     expect(overlay?.points).toEqual(getTrackSectionPoints(points, section));
-    expect(overlay?.kind).toBe("original");
+    expect(overlay?.points).not.toEqual(getTrackSectionPoints(transformedPoints, section));
+    expect(overlay?.profilePoints).toHaveLength(overlay?.points.length ?? 0);
+    expect(overlay).not.toHaveProperty("kind");
+  });
+
+  it("selects the transformed route and profile for a recommendation preview", () => {
+    const section = Object.freeze({ startDistanceMeters: 70, endDistanceMeters: 210 });
+    const proposedPoint = Object.freeze({ latitude: 51.0012, longitude: 0.0017, elevationMeters: 108 });
+    const proposedPoints = Object.freeze([
+      points[0],
+      points[1],
+      points[2],
+      proposedPoint,
+      points[3],
+      points[4],
+    ]);
+
+    const selection = createAnalysisSectionSelection(points, proposedPoints, section);
+
+    expect(selection).not.toBeNull();
+    if (selection === null) throw new Error("Expected the proposed route section to be selected.");
+    expect(selection.points).toContain(proposedPoint);
+    expect(selection.points).not.toEqual(getTrackSectionPoints(points, section));
+    expect(selection.profilePoints.map(({ altitudeMeters }) => altitudeMeters)).toContain(proposedPoint.elevationMeters);
+    expect(selection.profilePoints).toHaveLength(selection.points.length);
   });
 });

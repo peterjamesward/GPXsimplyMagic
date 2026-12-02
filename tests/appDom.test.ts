@@ -197,7 +197,9 @@ describe("route analysis DOM rendering", () => {
     expect(container.textContent).toContain("source is unknown");
     expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Apply to this section");
     const recommendationItem = container.querySelector<HTMLElement>(".route-analysis-item");
-    expect(recommendationItem?.textContent).toContain("Preview shape-preserving prune");
+    expect(recommendationItem?.textContent).toContain("Shape-preserving prune");
+    expect(recommendationItem?.dataset.analysisRecommendationSelect).toBe(recommendation?.id);
+    expect(recommendationItem?.querySelector(".route-analysis-color")).toBeNull();
     expect(recommendationItem?.querySelector(".route-analysis-range")?.textContent).toMatch(/\d+\.\d{2}–\d+\.\d{2} km/);
     expect(recommendationItem?.querySelector(".route-analysis-reason")?.textContent).toContain("Dense recording");
     expect(container.querySelector(".route-analysis-sections summary")?.textContent).toContain("Sections to review");
@@ -207,8 +209,11 @@ describe("route analysis DOM rendering", () => {
     renderRouteAnalysis(container, analysis, {
       ...baseView,
       routeAnalysis: analysis,
+      selectedAnalysisSectionId: recommendation?.sectionId ?? null,
       routeSectionCorrections: correction === null ? [] : [correction],
     });
+    expect(container.querySelector(".route-analysis-recommendation")?.classList.contains("is-selected")).toBe(true);
+    expect(container.querySelector(".route-analysis-item")?.getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Remove correction");
   });
 });

@@ -1,5 +1,5 @@
 import { getGradientCurtainColor } from "./gradientCurtain";
-import type { AnalysisDistanceRange, AnalysisRouteOverlay } from "./analysisOverlay";
+import { analysisSelectionColor, getProfileSectionPoints, type AnalysisDistanceRange, type AnalysisRouteOverlay } from "./analysisOverlay";
 import type { TrackRoutePoint } from "./trackGeometry";
 import {
   createTrackProfileViewState,
@@ -26,7 +26,11 @@ export const createTrackProfileView = (
   onFocus: (pointIndex: number, metersPerPixel?: number) => void,
 ): Readonly<{
   setRoute: (points: readonly TrackRoutePoint[], preserveView?: boolean) => void;
-  setAnalysisOverlays: (overlays: readonly AnalysisRouteOverlay[], selectedRange: AnalysisDistanceRange | null) => void;
+  setAnalysisOverlays: (
+    overlays: readonly AnalysisRouteOverlay[],
+    selectedRange: AnalysisDistanceRange | null,
+    selectedProfilePoints?: readonly TrackRoutePoint[] | null,
+  ) => void;
   focusOnPoint: (pointIndex: number, metersPerPixel: number) => void;
   setRiderDistance: (distanceMeters: number | null) => void;
   refresh: () => void;
@@ -47,6 +51,7 @@ export const createTrackProfileView = (
   let riderDistanceMeters: number | null = null;
   let analysisOverlays: readonly AnalysisRouteOverlay[] = Object.freeze([]);
   let selectedRange: AnalysisDistanceRange | null = null;
+  let selectedProfilePoints: readonly TrackRoutePoint[] | null = null;
   let dragging = false;
   let lastPointer: PointerPosition | null = null;
   const riderMarkerLine = canvas.ownerDocument.createElement("div");
@@ -196,8 +201,16 @@ export const createTrackProfileView = (
     if (selectedRange !== null && distanceRange > 0) {
       const startX = plot.left + ((selectedRange.startDistanceMeters - currentViewState.minDistanceMeters) / distanceRange) * plot.width;
       const endX = plot.left + ((selectedRange.endDistanceMeters - currentViewState.minDistanceMeters) / distanceRange) * plot.width;
-      baseContext.fillStyle = "rgba(255, 241, 106, 0.12)";
+      baseContext.fillStyle = "rgba(70, 242, 213, 0.16)";
       baseContext.fillRect(startX, plot.top, endX - startX, plot.height);
+      baseContext.strokeStyle = analysisSelectionColor;
+      baseContext.lineWidth = 1.5;
+      [startX, endX].forEach((x) => {
+        baseContext.beginPath();
+        baseContext.moveTo(x, plot.top);
+        baseContext.lineTo(x, plot.top + plot.height);
+        baseContext.stroke();
+      });
     }
 
     const baseline = plot.top + plot.height;
@@ -238,11 +251,30 @@ export const createTrackProfileView = (
         else baseContext.lineTo(position.x, position.y);
       });
       baseContext.strokeStyle = overlay.color;
-      baseContext.lineWidth = overlay.kind === "preview" ? 4 : 2.5;
-      baseContext.setLineDash(overlay.kind === "original" ? [5, 3] : []);
+      baseContext.lineWidth = 2.5;
+      baseContext.setLineDash([5, 3]);
       baseContext.stroke();
       baseContext.setLineDash([]);
     });
+    if (selectedRange !== null) {
+      const selectedPoints = selectedProfilePoints ?? getProfileSectionPoints(routePoints, selectedRange);
+      if (selectedPoints.length >= 2) {
+        const drawSelectedPath = (color: string, lineWidth: number): void => {
+          baseContext.beginPath();
+          selectedPoints.forEach((point, index) => {
+            const position = getTrackProfileScreenPoint(point, currentViewState, plot);
+            if (index === 0) baseContext.moveTo(position.x, position.y);
+            else baseContext.lineTo(position.x, position.y);
+          });
+          baseContext.strokeStyle = color;
+          baseContext.lineWidth = lineWidth;
+          baseContext.setLineDash([]);
+          baseContext.stroke();
+        };
+        drawSelectedPath("#202a2a", 5);
+        drawSelectedPath(analysisSelectionColor, 3);
+      }
+    }
     baseContext.restore();
   };
 
@@ -397,6 +429,7 @@ export const createTrackProfileView = (
       routePoints = points;
       analysisOverlays = Object.freeze([]);
       selectedRange = null;
+      selectedProfilePoints = null;
       viewState = points.length === 0
         ? null
         : viewState === null || !preserveView
@@ -407,9 +440,10 @@ export const createTrackProfileView = (
       onHover(null);
       draw();
     },
-    setAnalysisOverlays: (overlays, range): void => {
+    setAnalysisOverlays: (overlays, range, previewPoints = null): void => {
       analysisOverlays = overlays;
       selectedRange = range;
+      selectedProfilePoints = previewPoints;
       drawBase();
     },
     focusOnPoint: (pointIndex: number, metersPerPixel: number): void => {

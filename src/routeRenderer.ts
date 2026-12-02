@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { AnalysisRouteOverlay } from "./analysisOverlay";
+import { analysisSelectionColor, type AnalysisRouteOverlay } from "./analysisOverlay";
 import type { TrackPoint } from "./gpx";
 import type { TerrainSceneryData } from "./terrainScenery";
 import type { TerrainMeshData } from "./terrainGeometry";
@@ -181,13 +181,14 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
         color: string,
         widthMeters: number,
         opacity = 1,
+        liftMeters = 0.35,
       ): THREE.Mesh | null => {
         if (points.length < 2) return null;
         const routePositions = points.map((point) => {
           const longitudeDelta = ((point.longitude - projection.centerLongitude + 540) % 360) - 180;
           return new THREE.Vector3(
             longitudeDelta * projection.longitudeScale * 111_320 * projection.sceneUnitsPerMeter,
-            0.14 + (point.elevationMeters - minimumElevation) * projection.sceneUnitsPerMeter * 2,
+            0.12 + (point.elevationMeters - minimumElevation) * projection.sceneUnitsPerMeter * 2 + liftMeters * projection.sceneUnitsPerMeter,
             (point.latitude - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
           );
         });
@@ -228,14 +229,14 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
         mesh.frustumCulled = false;
         return mesh;
       };
-      const selectedLine = lineFor(selectedSection, "#fff16a", 1.2);
-      if (selectedLine !== null) analysisGroup.add(selectedLine);
       overlays.forEach((overlay) => {
-        const line = overlay.kind === "preview"
-          ? lineFor(overlay.points, overlay.color, 4.5, 0.62)
-          : lineFor(overlay.points, overlay.color, 0.9, 0.95);
+        const line = lineFor(overlay.points, overlay.color, 0.9, 0.95);
         if (line !== null) analysisGroup?.add(line);
       });
+      const selectedOutline = lineFor(selectedSection, "#10231f", 3.8, 1, 0.3);
+      if (selectedOutline !== null) analysisGroup.add(selectedOutline);
+      const selectedLine = lineFor(selectedSection, analysisSelectionColor, 1.8, 1, 0.45);
+      if (selectedLine !== null) analysisGroup.add(selectedLine);
     }
     scene.add(analysisGroup);
   };

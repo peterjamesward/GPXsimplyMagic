@@ -441,9 +441,9 @@ const createRecommendations = (
         .reduce((sum, signal, _index, matched) => sum + signal.pointsPerKm / matched.length, 0);
       add(
         "simplifyByTriangleArea",
-        "Preview shape-preserving prune",
+        "Shape-preserving prune",
         `Dense recording here: about ${Math.round(localDensity)} points per kilometre.`,
-        "Prune only this dense interval, preserving route endpoints and the least significant local shape. Review the preview to ensure recorded detail remains recognizable.",
+        "Prune only this dense interval, preserving route endpoints and the least significant local shape. Select this recommendation to highlight its section; apply it to inspect the result.",
         range,
       );
     });
@@ -456,9 +456,9 @@ const createRecommendations = (
       const minimumRadius = radii.length === 0 ? null : Math.min(...radii);
       add(
         "fitStraightsAndSpirals",
-        "Preview curve fit",
+        "Fit curve",
         `Sustained bends${minimumRadius === null ? "" : `, with sampled radius down to about ${Math.round(minimumRadius)} m`}.`,
-        "Fit a gradual curve through this bend sequence. The configured translation and minimum-radius limits are applied locally; compare against the original before keeping it.",
+        "Fit a gradual curve through this bend sequence. The configured translation and minimum-radius limits are applied locally; selecting this recommendation highlights its section.",
         range,
       );
     });
@@ -472,9 +472,9 @@ const createRecommendations = (
         const matchPercent = Math.round((samples.filter(({ snapEligible }) => snapEligible).length / Math.max(1, samples.length)) * 100);
         add(
           "alignToRoads",
-          "Preview road alignment",
+          "Align to road centre line",
           `Mapped road centre line is within 5 m for ${matchPercent}% of nearby samples.`,
-          "Align only this interval to nearby OpenStreetMap road centre lines. Parallel roads can still be confused, so inspect the preview before applying.",
+          "Align only this interval to nearby OpenStreetMap road centre lines. Parallel roads can still be confused; selecting this recommendation highlights the section before you apply it.",
           range,
         );
       });
@@ -497,7 +497,7 @@ const createRecommendations = (
       );
       add(
         "useDemElevations",
-        "Preview digital height data",
+        "Use digital height data",
         `Digital height data covers ${localSamples.length} samples in this interval.`,
         "Use the available LiDAR or Terrarium heights only in this interval. This checks coverage, not vertical accuracy; bridge and tunnel samples are excluded.",
         range,
@@ -523,9 +523,9 @@ const createRecommendations = (
         Math.max(1, localRoadSignals.length)) * 100);
       add(
         "smoothHairpin",
-        "Preview hairpin smoothing",
+        "Smooth hairpin",
         `Steep climb (~${averageGrade.toFixed(1)}%) with ${turns.length} tight bends; mapped centre lines are within 5 m at ${snapPercent}% of samples (${availablePercent}% have a road within 20 m).`,
-        "Adds route samples at about 2 m spacing, matches them to a continuous nearby road centre line, then applies a modest clothoid fit with a 3 m minimum radius and at most 2.25 m movement from that aligned line. This uses mapped geometry as a guide, not a verified pavement boundary.",
+        "Adds route samples at about 2 m spacing, matches them to a continuous nearby road centre line, then applies a modest clothoid fit with a 3 m minimum radius and at most 2.25 m movement from that aligned line. Selecting this recommendation highlights its section; mapped geometry is a guide, not a verified pavement boundary.",
         range,
       );
     });
