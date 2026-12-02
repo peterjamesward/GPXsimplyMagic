@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it } from "vitest";
-import { renderAnomalyHelp, renderRideControls, renderSpiralFitControls } from "../src/appDom";
+import { renderAnomalyHelp, renderRideControls, renderRouteAnalysis, renderSpiralFitControls } from "../src/appDom";
 import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
+import { analyzeRoute, getRecommendationCorrection } from "../src/routeAnalysis";
 
 const track: Track = Object.freeze({
   name: "Test route",
@@ -171,5 +172,43 @@ describe("straight and spiral fit controls", () => {
       value: 12,
     });
     expect(ignoredEdit.model).toBe(enabled.model);
+  });
+});
+
+describe("route analysis DOM rendering", () => {
+  it("renders evidence, review sections, and opt-in smoothing actions safely", () => {
+    const container = document.createElement("div");
+    const denseTrack: Track = Object.freeze({
+      name: "Dense test route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: index * 0.02,
+      }))),
+    });
+    const analysis = analyzeRoute(denseTrack);
+    const recommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(recommendation).toBeDefined();
+    const baseView = viewApp(createAppModel());
+
+    renderRouteAnalysis(container, analysis, { ...baseView, routeAnalysis: analysis });
+
+    expect(container.textContent).toContain("points/km");
+    expect(container.textContent).toContain("source is unknown");
+    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Apply to this section");
+    const recommendationItem = container.querySelector<HTMLElement>(".route-analysis-item");
+    expect(recommendationItem?.textContent).toContain("Preview shape-preserving prune");
+    expect(recommendationItem?.querySelector(".route-analysis-range")?.textContent).toMatch(/\d+\.\d{2}–\d+\.\d{2} km/);
+    expect(recommendationItem?.querySelector(".route-analysis-reason")?.textContent).toContain("Dense recording");
+    expect(container.querySelector(".route-analysis-sections summary")?.textContent).toContain("Sections to review");
+
+    const correction = recommendation === undefined ? null : getRecommendationCorrection(recommendation);
+    expect(correction).not.toBeNull();
+    renderRouteAnalysis(container, analysis, {
+      ...baseView,
+      routeAnalysis: analysis,
+      routeSectionCorrections: correction === null ? [] : [correction],
+    });
+    expect(container.querySelector("[data-analysis-recommendation-id]")?.textContent).toBe("Remove correction");
   });
 });

@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import type { AnalysisRouteOverlay } from "./analysisOverlay";
+import type { TrackPoint } from "./gpx";
 import type { TerrainSceneryData } from "./terrainScenery";
 import type { TerrainMeshData } from "./terrainGeometry";
 import type { TrackMeshData, TrackMeshPart } from "./trackGeometry";
@@ -10,6 +12,7 @@ import { roadSurfaceColor } from "./surfaceTextures";
 export type RouteRenderer = Readonly<{
   camera: RouteCamera;
   setRoute: (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart) => void;
+  setAnalysisOverlays: (overlays: readonly AnalysisRouteOverlay[], selectedSection: readonly TrackPoint[]) => void;
   setLandscape: (terrain: TerrainMeshData, scenery: TerrainSceneryData) => void;
   setTerrainVisible: (visible: boolean) => void;
   setRoadSurfaceWhite: (white: boolean) => void;
@@ -81,7 +84,7 @@ const createMesh = (
 const disposeGroup = (group: THREE.Group | null): void => {
   if (group === null) return;
   group.traverse((object) => {
-    if (object instanceof THREE.Mesh) {
+    if (object instanceof THREE.Mesh || object instanceof THREE.Line) {
       object.geometry.dispose();
       if (Array.isArray(object.material)) object.material.forEach((material) => material.dispose());
       else object.material.dispose();
@@ -111,6 +114,8 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   const camera = createRouteCamera();
 
   let routeGroup: THREE.Group | null = null;
+  let analysisGroup: THREE.Group | null = null;
+  let currentGeometry: TrackMeshData | null = null;
   let landscapeGroup: THREE.Group | null = null;
   let curtainMesh: THREE.Mesh | null = null;
   let animationFrame: number | null = null;
@@ -155,6 +160,86 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   };
   start();
 
+  const setAnalysisOverlays = (
+    overlays: readonly AnalysisRouteOverlay[],
+    selectedSection: readonly TrackPoint[],
+  ): void => {
+    if (analysisGroup !== null) {
+      scene.remove(analysisGroup);
+      disposeGroup(analysisGroup);
+    }
+    analysisGroup = new THREE.Group();
+    analysisGroup.name = "route-analysis-overlays";
+    if (currentGeometry !== null) {
+      const { projection } = currentGeometry;
+      const minimumElevation = currentGeometry.routePoints.reduce(
+        (minimum, point) => Math.min(minimum, point.altitudeMeters),
+        Number.POSITIVE_INFINITY,
+      );
+      const lineFor = (
+        points: readonly TrackPoint[],
+        color: string,
+        widthMeters: number,
+        opacity = 1,
+      ): THREE.Mesh | null => {
+        if (points.length < 2) return null;
+        const routePositions = points.map((point) => {
+          const longitudeDelta = ((point.longitude - projection.centerLongitude + 540) % 360) - 180;
+          return new THREE.Vector3(
+            longitudeDelta * projection.longitudeScale * 111_320 * projection.sceneUnitsPerMeter,
+            0.14 + (point.elevationMeters - minimumElevation) * projection.sceneUnitsPerMeter * 2,
+            (point.latitude - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
+          );
+        });
+        const halfWidth = widthMeters * projection.sceneUnitsPerMeter / 2;
+        const positions: number[] = [];
+        const indices: number[] = [];
+        routePositions.forEach((point, index) => {
+          const previous = routePositions[Math.max(0, index - 1)];
+          const next = routePositions[Math.min(routePositions.length - 1, index + 1)];
+          const dx = next.x - previous.x;
+          const dz = next.z - previous.z;
+          const length = Math.hypot(dx, dz) || 1;
+          const sideX = -dz / length;
+          const sideZ = dx / length;
+          positions.push(
+            point.x + sideX * halfWidth, point.y, point.z + sideZ * halfWidth,
+            point.x - sideX * halfWidth, point.y, point.z - sideZ * halfWidth,
+          );
+          if (index > 0) {
+            const start = index * 2;
+            indices.push(start - 2, start - 1, start, start - 1, start + 1, start);
+          }
+        });
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setIndex(indices);
+        geometry.computeVertexNormals();
+        const material = new THREE.MeshBasicMaterial({
+          color,
+          transparent: opacity < 1,
+          opacity,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          toneMapped: false,
+        });
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.renderOrder = 8;
+        mesh.frustumCulled = false;
+        return mesh;
+      };
+      const selectedLine = lineFor(selectedSection, "#fff16a", 1.2);
+      if (selectedLine !== null) analysisGroup.add(selectedLine);
+      overlays.forEach((overlay) => {
+        const line = overlay.kind === "preview"
+          ? lineFor(overlay.points, overlay.color, 4.5, 0.62)
+          : lineFor(overlay.points, overlay.color, 0.9, 0.95);
+        if (line !== null) analysisGroup?.add(line);
+      });
+    }
+    scene.add(analysisGroup);
+  };
+
   void loadStylizedVegetationAssets().then((assets) => {
     if (disposed) {
       assets.dispose();
@@ -167,6 +252,8 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   });
 
   const setRoute = (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart): void => {
+    currentGeometry = geometry;
+    setAnalysisOverlays([], []);
     if (routeGroup !== null) scene.remove(routeGroup);
     disposeGroup(routeGroup);
     roadSurfaceMaterial = null;
@@ -262,6 +349,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   return Object.freeze({
     camera,
     setRoute,
+    setAnalysisOverlays,
     setLandscape,
     setTerrainVisible: (visible: boolean): void => {
       terrainVisible = visible;
@@ -301,9 +389,11 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
       resizeObserver.disconnect();
       if (routeGroup !== null) scene.remove(routeGroup);
+      if (analysisGroup !== null) scene.remove(analysisGroup);
       if (landscapeGroup !== null) scene.remove(landscapeGroup);
       if (curtainMesh !== null) scene.remove(curtainMesh);
       disposeGroup(routeGroup);
+      disposeGroup(analysisGroup);
       disposeGroup(landscapeGroup);
       if (curtainMesh !== null) {
         curtainMesh.geometry.dispose();

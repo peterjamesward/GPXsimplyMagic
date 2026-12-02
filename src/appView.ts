@@ -2,6 +2,8 @@ import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
 import type { TrackSmoothingOptions } from "./trackSmoothing";
 import type { SpiralFitParameters } from "./trackSpiralFit";
+import type { RouteAnalysis } from "./routeAnalysis";
+import type { TrackSectionCorrection } from "./trackSmoothing";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -18,6 +20,10 @@ export type AppView = Readonly<{
   anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
   spiralFitParameters: SpiralFitParameters;
+  routeAnalysis: RouteAnalysis | null;
+  routeSectionCorrections: readonly TrackSectionCorrection[];
+  selectedAnalysisSectionId: string | null;
+  hoveredAnalysisRecommendationId: string | null;
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -72,6 +78,10 @@ export const viewApp = (model: AppModel): AppView => {
     anomalousPointCount: model.anomalousPointCount,
     trackSmoothingOptions: model.trackSmoothingOptions,
     spiralFitParameters: model.spiralFitParameters,
+    routeAnalysis: model.routeAnalysis,
+    routeSectionCorrections: model.routeSectionCorrections,
+    selectedAnalysisSectionId: model.selectedAnalysisSectionId,
+    hoveredAnalysisRecommendationId: model.hoveredAnalysisRecommendationId,
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,

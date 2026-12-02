@@ -6,6 +6,8 @@ const road: OpenStreetMapRoad = Object.freeze({
   points: Object.freeze([{ x: -20, z: 0 }, { x: 20, z: 0 }]),
   highway: "residential",
   surface: "gravel",
+  bridge: false,
+  tunnel: false,
   bounds: Object.freeze({ minX: -20, maxX: 20, minZ: 0, maxZ: 0 }),
 });
 

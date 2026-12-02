@@ -23,6 +23,8 @@ export type OpenStreetMapRoad = Readonly<{
   points: readonly MapPoint[];
   highway: string;
   surface: string | null;
+  bridge: boolean;
+  tunnel: boolean;
   bounds: Readonly<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
 }>;
 export type OpenStreetMapFeatures = Readonly<{
@@ -208,6 +210,8 @@ const createRoad = (
   points: readonly MapPoint[],
   highway: string,
   surface: string | null,
+  bridge: boolean,
+  tunnel: boolean,
 ): OpenStreetMapRoad => {
   const bounds = points.reduce((result, point) => ({
     minX: Math.min(result.minX, point.x),
@@ -220,7 +224,7 @@ const createRoad = (
     minZ: Number.POSITIVE_INFINITY,
     maxZ: Number.NEGATIVE_INFINITY,
   });
-  return Object.freeze({ points, highway, surface, bounds: Object.freeze(bounds) });
+  return Object.freeze({ points, highway, surface, bridge, tunnel, bounds: Object.freeze(bounds) });
 };
 
 const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData): OpenStreetMapFeatures => {
@@ -246,6 +250,8 @@ const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData)
         Object.freeze(element.geometry?.map((point) => toScenePoint(point, geometry)) ?? []),
         tags.highway,
         tags.surface ?? tags["surface:middle"] ?? null,
+        tags.bridge !== undefined && tags.bridge !== "no",
+        tags.tunnel !== undefined && tags.tunnel !== "no",
       ));
     }
     const polygons = getElementPolygons(element);

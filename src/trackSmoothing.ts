@@ -8,7 +8,14 @@ import {
 } from "./trackSpiralFit";
 
 export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "fitStraightsAndSpirals" | "smoothGradient";
+export type TrackSectionCorrectionOption = TrackSmoothingOption | "smoothHairpin";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
+export type TrackSectionCorrection = Readonly<{
+  id: string;
+  option: TrackSectionCorrectionOption;
+  sectionStartMeters: number;
+  sectionEndMeters: number;
+}>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
   roads?: readonly OpenStreetMapRoad[];
@@ -23,6 +30,8 @@ type RoadSegment = Readonly<Bounds & {
   end: Readonly<{ x: number; z: number }>;
   centerX: number;
   centerZ: number;
+  roadDistanceMeters: number;
+  road: OpenStreetMapRoad;
 }>;
 type RoadLeaf = Readonly<Bounds & { segments: readonly RoadSegment[] }>;
 type RoadBranch = Readonly<Bounds & { left: RoadNode; right: RoadNode }>;
@@ -45,6 +54,13 @@ export const smoothingSegmentFraction = 1 / 3;
 export const triangleAreaRemovalFraction = 0.05;
 
 const roadSnapDistanceMeters = 5;
+export const hairpinRoadSnapDistanceMeters = 5;
+export const hairpinPointSpacingMeters = 2;
+export const hairpinMinimumRadiusMeters = 3;
+export const hairpinMaximumFitOffsetMeters = 2.25;
+const hairpinMinimumRoadMatchRatio = 0.8;
+const hairpinCurveWindowPaddingMeters = 20;
+const hairpinCurveClusterGapMeters = 15;
 const roadLeafSize = 12;
 const maximumDemInterpolationGapMeters = 100;
 const earthMetersPerDegree = 111_320;
@@ -184,16 +200,22 @@ export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonl
     : Object.freeze(points.filter((_point, index) => !removedIndices.has(index)));
 };
 
-export const enforceMinimumPointSpacing = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
-  if (points.length < 2) return points;
+export const interpolateTrackAtSpacing = (
+  points: readonly TrackPoint[],
+  maximumSpacingMeters: number,
+  strictlyBelow = false,
+): readonly TrackPoint[] => {
+  if (points.length < 2 || !Number.isFinite(maximumSpacingMeters) || maximumSpacingMeters <= 0) return points;
 
-  const spaced: TrackPoint[] = [points[0]];
+  const interpolated: TrackPoint[] = [points[0]];
   let insertedPoints = false;
   for (let index = 1; index < points.length; index += 1) {
     const start = points[index - 1];
     const end = points[index];
     const segmentLength = getTrackSegmentDistanceMeters(start, end);
-    const subdivisions = Math.floor((segmentLength + 1e-9) / maximumPointSpacingMeters) + 1;
+    const subdivisions = strictlyBelow
+      ? Math.floor((segmentLength + 1e-9) / maximumSpacingMeters) + 1
+      : Math.max(1, Math.ceil(segmentLength / maximumSpacingMeters));
     if (subdivisions > 1) insertedPoints = true;
 
     const rawLongitudeDelta = end.longitude - start.longitude;
@@ -205,17 +227,20 @@ export const enforceMinimumPointSpacing = (points: readonly TrackPoint[]): reado
     for (let part = 1; part < subdivisions; part += 1) {
       const ratio = part / subdivisions;
       const longitude = start.longitude + longitudeDelta * ratio;
-      spaced.push(Object.freeze({
+      interpolated.push(Object.freeze({
         latitude: start.latitude + (end.latitude - start.latitude) * ratio,
         longitude: longitude < -180 || longitude > 180 ? normalizeLongitude(longitude) : longitude,
         elevationMeters: start.elevationMeters + (end.elevationMeters - start.elevationMeters) * ratio,
       }));
     }
-    spaced.push(end);
+    interpolated.push(end);
   }
 
-  return insertedPoints ? Object.freeze(spaced) : points;
+  return insertedPoints ? Object.freeze(interpolated) : points;
 };
+
+export const enforceMinimumPointSpacing = (points: readonly TrackPoint[]): readonly TrackPoint[] =>
+  interpolateTrackAtSpacing(points, maximumPointSpacingMeters, true);
 
 const toLocalRoadPoint = (point: Readonly<{ x: number; z: number }>, projection: TrackProjection) => Object.freeze({
   x: point.x / projection.sceneUnitsPerMeter,
@@ -258,9 +283,11 @@ const buildRoadTree = (segments: readonly RoadSegment[]): RoadNode => {
 const createRoadTree = (roads: readonly OpenStreetMapRoad[], projection: TrackProjection): RoadNode | null => {
   const segments: RoadSegment[] = [];
   roads.forEach((road) => {
+    let roadDistanceMeters = 0;
     for (let index = 0; index < road.points.length - 1; index += 1) {
       const start = toLocalRoadPoint(road.points[index], projection);
       const end = toLocalRoadPoint(road.points[index + 1], projection);
+      const segmentLength = Math.hypot(end.x - start.x, end.z - start.z);
       segments.push(Object.freeze({
         index: segments.length,
         start,
@@ -271,22 +298,37 @@ const createRoadTree = (roads: readonly OpenStreetMapRoad[], projection: TrackPr
         maxZ: Math.max(start.z, end.z),
         centerX: (start.x + end.x) / 2,
         centerZ: (start.z + end.z) / 2,
+        roadDistanceMeters,
+        road,
       }));
+      roadDistanceMeters += segmentLength;
     }
   });
   return segments.length === 0 ? null : buildRoadTree(segments);
 };
 
-const nearestRoadPoint = (
+export type RoadSpatialMatch = Readonly<{
+  point: Readonly<{ x: number; z: number }>;
+  distanceMeters: number;
+  roadDistanceMeters: number;
+  road: OpenStreetMapRoad;
+}>;
+
+export type RoadSpatialIndex = Readonly<{
+  nearest: (point: Readonly<{ x: number; z: number }>, maximumDistance: number) => RoadSpatialMatch | null;
+  nearby: (point: Readonly<{ x: number; z: number }>, maximumDistance: number, maximumMatches?: number) => readonly RoadSpatialMatch[];
+}>;
+
+const nearbyRoadMatches = (
   point: Readonly<{ x: number; z: number }>,
   tree: RoadNode,
   maximumDistance: number,
-): Readonly<{ x: number; z: number }> | null => {
-  let nearest: Readonly<{ x: number; z: number }> | null = null;
-  let nearestDistanceSquared = maximumDistance * maximumDistance;
-  let nearestIndex = Number.POSITIVE_INFINITY;
+  maximumMatches: number,
+): readonly RoadSpatialMatch[] => {
+  const maximumDistanceSquared = maximumDistance * maximumDistance;
+  const candidates: (RoadSpatialMatch & Readonly<{ segmentIndex: number }>)[] = [];
   const visit = (node: RoadNode): void => {
-    if (distanceSquaredToBounds(point, node) > nearestDistanceSquared) return;
+    if (distanceSquaredToBounds(point, node) > maximumDistanceSquared) return;
     if ("segments" in node) {
       node.segments.forEach((segment) => {
         const dx = segment.end.x - segment.start.x;
@@ -297,10 +339,14 @@ const nearestRoadPoint = (
           : Math.max(0, Math.min(1, ((point.x - segment.start.x) * dx + (point.z - segment.start.z) * dz) / lengthSquared));
         const candidate = { x: segment.start.x + dx * progress, z: segment.start.z + dz * progress };
         const distanceSquared = (point.x - candidate.x) ** 2 + (point.z - candidate.z) ** 2;
-        if (distanceSquared < nearestDistanceSquared || (distanceSquared === nearestDistanceSquared && segment.index < nearestIndex)) {
-          nearest = Object.freeze(candidate);
-          nearestDistanceSquared = distanceSquared;
-          nearestIndex = segment.index;
+        if (distanceSquared <= maximumDistanceSquared) {
+          candidates.push(Object.freeze({
+            point: Object.freeze(candidate),
+            distanceMeters: Math.sqrt(distanceSquared),
+            roadDistanceMeters: segment.roadDistanceMeters + Math.hypot(dx, dz) * progress,
+            road: segment.road,
+            segmentIndex: segment.index,
+          }));
         }
       });
       return;
@@ -316,7 +362,133 @@ const nearestRoadPoint = (
     }
   };
   visit(tree);
-  return nearest;
+  const nearby: (RoadSpatialMatch & Readonly<{ segmentIndex: number }>)[] = [];
+  candidates.sort((left, right) => left.distanceMeters - right.distanceMeters || left.segmentIndex - right.segmentIndex)
+    .forEach((candidate) => {
+      const sameRoadPosition = nearby.some((selected) => selected.road === candidate.road &&
+        Math.abs(selected.roadDistanceMeters - candidate.roadDistanceMeters) <= 8);
+      if (!sameRoadPosition) nearby.push(candidate);
+    });
+  return Object.freeze(nearby
+    .slice(0, Math.max(0, maximumMatches))
+    .map(({ point: nearestPoint, distanceMeters, roadDistanceMeters, road }) => Object.freeze({
+      point: nearestPoint,
+      distanceMeters,
+      roadDistanceMeters,
+      road,
+    })));
+};
+
+export const createRoadSpatialIndex = (
+  roads: readonly OpenStreetMapRoad[],
+  projection: TrackProjection,
+): RoadSpatialIndex => {
+  const tree = createRoadTree(roads, projection);
+  return Object.freeze({
+    nearest: (point, maximumDistance) => tree === null
+      ? null
+      : nearbyRoadMatches(point, tree, maximumDistance, 1)[0] ?? null,
+    nearby: (point, maximumDistance, maximumMatches = 8) => tree === null
+      ? Object.freeze([])
+      : nearbyRoadMatches(point, tree, maximumDistance, maximumMatches),
+  });
+};
+
+const connectedRoadTransitionCost = (
+  previous: RoadSpatialMatch,
+  next: RoadSpatialMatch,
+  expectedDistanceMeters: number,
+  projection: TrackProjection,
+): number => {
+  if (previous.road === next.road) {
+    const distanceAlongRoad = Math.abs(next.roadDistanceMeters - previous.roadDistanceMeters);
+    return Math.min(60, Math.abs(distanceAlongRoad - expectedDistanceMeters) * 4);
+  }
+  const previousEndpoints = [previous.road.points[0], previous.road.points.at(-1)].filter((point) => point !== undefined)
+    .map((point) => toLocalRoadPoint(point, projection));
+  const nextEndpoints = [next.road.points[0], next.road.points.at(-1)].filter((point) => point !== undefined)
+    .map((point) => toLocalRoadPoint(point, projection));
+  const closestEndpointDistance = previousEndpoints.reduce((minimum, first) => Math.min(
+    minimum,
+    ...nextEndpoints.map((second) => Math.hypot(first.x - second.x, first.z - second.z)),
+  ), Number.POSITIVE_INFINITY);
+  return closestEndpointDistance <= 12 ? 1.5 : 30;
+};
+
+type RoadPathState = Readonly<{ match: RoadSpatialMatch; cost: number; previousIndex: number }>;
+
+const chooseContinuousRoadMatches = (
+  candidates: readonly (readonly RoadSpatialMatch[])[],
+  travelDistances: readonly number[],
+  projection: TrackProjection,
+): readonly (RoadSpatialMatch | null)[] => {
+  const selected: (RoadSpatialMatch | null)[] = new Array(candidates.length).fill(null);
+  let blockStart = 0;
+  while (blockStart < candidates.length) {
+    while (blockStart < candidates.length && candidates[blockStart].length === 0) blockStart += 1;
+    if (blockStart >= candidates.length) break;
+    let blockEnd = blockStart;
+    while (blockEnd + 1 < candidates.length && candidates[blockEnd + 1].length > 0) blockEnd += 1;
+
+    const layers: RoadPathState[][] = [];
+    for (let pointIndex = blockStart; pointIndex <= blockEnd; pointIndex += 1) {
+      const currentCandidates = candidates[pointIndex];
+      const previousLayer = layers.at(-1);
+      const expectedDistanceMeters = travelDistances[pointIndex - 1] ?? 0;
+      const layer = currentCandidates.map((match): RoadPathState => {
+        if (previousLayer === undefined) {
+          return Object.freeze({ match, cost: match.distanceMeters, previousIndex: -1 });
+        }
+        let bestCost = Number.POSITIVE_INFINITY;
+        let bestPreviousIndex = -1;
+        previousLayer.forEach((previous, previousIndex) => {
+          const cost = previous.cost + match.distanceMeters +
+            connectedRoadTransitionCost(previous.match, match, expectedDistanceMeters, projection);
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestPreviousIndex = previousIndex;
+          }
+        });
+        return Object.freeze({ match, cost: bestCost, previousIndex: bestPreviousIndex });
+      });
+      layers.push(layer);
+    }
+
+    let selectedIndex = layers.at(-1)?.reduce((best, state, index, layer) =>
+      state.cost < layer[best].cost ? index : best,
+    0) ?? 0;
+    for (let layerIndex = layers.length - 1; layerIndex >= 0; layerIndex -= 1) {
+      const state = layers[layerIndex][selectedIndex];
+      if (state === undefined) break;
+      selected[blockStart + layerIndex] = state.match;
+      selectedIndex = state.previousIndex;
+    }
+    blockStart = blockEnd + 1;
+  }
+  return Object.freeze(selected);
+};
+
+export const alignTrackPointsToContinuousRoads = (
+  points: readonly TrackPoint[],
+  roads: readonly OpenStreetMapRoad[],
+  projection: TrackProjection,
+  maximumSnapDistanceMeters = hairpinRoadSnapDistanceMeters,
+): Readonly<{ points: readonly TrackPoint[]; matchedPointCount: number }> => {
+  if (points.length === 0 || roads.length === 0) return Object.freeze({ points, matchedPointCount: 0 });
+  const roadIndex = createRoadSpatialIndex(roads, projection);
+  const localPoints = points.map((point) => toLocalPoint(point, projection));
+  const candidates = localPoints.map((point) => roadIndex.nearby(point, maximumSnapDistanceMeters));
+  const travelDistances = points.slice(1).map((point, index) => getTrackSegmentDistanceMeters(points[index], point));
+  const matches = chooseContinuousRoadMatches(candidates, travelDistances, projection);
+  let matchedPointCount = 0;
+  const aligned = points.map((point, index) => {
+    const match = matches[index];
+    if (match === null || match === undefined) return point;
+    matchedPointCount += 1;
+    if (match.distanceMeters <= 1e-6) return point;
+    return fromLocalPoint({ ...localPoints[index], ...match.point }, projection);
+  });
+  return Object.freeze({ points: Object.freeze(aligned), matchedPointCount });
 };
 
 export const alignTrackPointsToRoads = (
@@ -324,15 +496,99 @@ export const alignTrackPointsToRoads = (
   roads: readonly OpenStreetMapRoad[],
   projection: TrackProjection,
 ): readonly TrackPoint[] => {
-  const tree = createRoadTree(roads, projection);
-  if (tree === null) return points;
+  const roadIndex = createRoadSpatialIndex(roads, projection);
+  if (roads.length === 0) return points;
   const adjusted = points.map((point) => {
     const local = toLocalPoint(point, projection);
-    const roadPoint = nearestRoadPoint(local, tree, roadSnapDistanceMeters);
-    if (roadPoint === null || Math.hypot(roadPoint.x - local.x, roadPoint.z - local.z) <= 1e-6) return point;
-    return fromLocalPoint({ ...local, ...roadPoint }, projection);
+    const roadMatch = roadIndex.nearest(local, roadSnapDistanceMeters);
+    if (roadMatch === null || roadMatch.distanceMeters <= 1e-6) return point;
+    return fromLocalPoint({ ...local, ...roadMatch.point }, projection);
   });
   return Object.freeze(adjusted);
+};
+
+export const smoothHairpinTrack = (
+  points: readonly TrackPoint[],
+  context: TrackSmoothingContext,
+): readonly TrackPoint[] => {
+  if (points.length < 3) return points;
+  if (context.roads === undefined || context.roads.length === 0) {
+    throw new Error("Hairpin smoothing needs mapped road centre lines; no road data is available for this section.");
+  }
+
+  const densePoints = interpolateTrackAtSpacing(points, hairpinPointSpacingMeters);
+  const aligned = alignTrackPointsToContinuousRoads(
+    densePoints,
+    context.roads,
+    context.projection,
+    hairpinRoadSnapDistanceMeters,
+  );
+  if (aligned.matchedPointCount / densePoints.length < hairpinMinimumRoadMatchRatio) {
+    throw new Error("Hairpin smoothing needs a continuous road match; too many route samples are outside 5 m of mapped roads.");
+  }
+
+  const distances = routeDistances(aligned.points);
+  const curveRanges: { startDistanceMeters: number; endDistanceMeters: number }[] = [];
+  let firstCurveIndex = -1;
+  let lastCurveIndex = -1;
+  const finishCurveRange = (): void => {
+    if (firstCurveIndex < 0 || lastCurveIndex < 0) return;
+    curveRanges.push({
+      startDistanceMeters: Math.max(0, distances[firstCurveIndex] - hairpinCurveWindowPaddingMeters),
+      endDistanceMeters: Math.min(distances.at(-1) ?? 0, distances[lastCurveIndex] + hairpinCurveWindowPaddingMeters),
+    });
+  };
+  for (let index = 1; index < aligned.points.length - 1; index += 1) {
+    const radius = getTrackPointTurnRadiusMeters(aligned.points, index) ?? Number.POSITIVE_INFINITY;
+    if (radius <= 60) {
+      if (firstCurveIndex < 0 || distances[index] - distances[lastCurveIndex] > hairpinCurveClusterGapMeters) {
+        finishCurveRange();
+        firstCurveIndex = index;
+      }
+      lastCurveIndex = index;
+    } else if (firstCurveIndex >= 0 && distances[index] - distances[lastCurveIndex] > hairpinCurveClusterGapMeters) {
+      finishCurveRange();
+      firstCurveIndex = -1;
+      lastCurveIndex = -1;
+    }
+  }
+  finishCurveRange();
+
+  const fitWindows = curveRanges.reduce<typeof curveRanges>((windows, range) => {
+    const previous = windows.at(-1);
+    if (previous !== undefined && range.startDistanceMeters <= previous.endDistanceMeters) {
+      windows[windows.length - 1] = {
+        ...previous,
+        endDistanceMeters: Math.max(previous.endDistanceMeters, range.endDistanceMeters),
+      };
+    } else {
+      windows.push(range);
+    }
+    return windows;
+  }, []);
+  const fitParameters = Object.freeze({
+    maximumTranslationMeters: hairpinMaximumFitOffsetMeters,
+    minimumRadiusMeters: hairpinMinimumRadiusMeters,
+  });
+  const output: TrackPoint[] = [aligned.points[0]];
+  let cursorIndex = 0;
+  fitWindows.forEach((window) => {
+    let startIndex = cursorIndex + 1;
+    while (startIndex < aligned.points.length - 1 && distances[startIndex] < window.startDistanceMeters) startIndex += 1;
+    let endIndex = startIndex + 1;
+    while (endIndex < aligned.points.length - 1 && distances[endIndex] < window.endDistanceMeters) endIndex += 1;
+    if (endIndex <= startIndex + 1) return;
+    output.push(...aligned.points.slice(cursorIndex + 1, startIndex + 1));
+    const fitted = fitTrackWithStraightsAndSpirals(
+      aligned.points.slice(startIndex, endIndex + 1),
+      context.projection,
+      fitParameters,
+    );
+    output.push(...fitted.slice(1));
+    cursorIndex = endIndex;
+  });
+  output.push(...aligned.points.slice(cursorIndex + 1));
+  return Object.freeze(output);
 };
 
 const circumradius = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
@@ -597,5 +853,66 @@ export const smoothTrack = (
     points = smoothTrackGradients(points);
   }
   if (points === track.points) return track;
-  return Object.freeze({ name: track.name, points });
+  return Object.freeze({ name: track.name, points, timestampedPointCount: track.timestampedPointCount });
 };
+
+export const applyTrackSectionCorrection = (
+  track: Track,
+  correction: TrackSectionCorrection,
+  context: TrackSmoothingContext,
+  spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
+): Track => {
+  if (
+    !Number.isFinite(correction.sectionStartMeters) ||
+    !Number.isFinite(correction.sectionEndMeters) ||
+    correction.sectionStartMeters < 0 ||
+    correction.sectionEndMeters <= correction.sectionStartMeters ||
+    track.points.length < 3
+  ) return track;
+
+  const distances = routeDistances(track.points);
+  let startIndex = 0;
+  while (startIndex < distances.length - 1 && distances[startIndex + 1] <= correction.sectionStartMeters) {
+    startIndex += 1;
+  }
+  let endIndex = startIndex + 1;
+  while (endIndex < distances.length - 1 && distances[endIndex] < correction.sectionEndMeters) {
+    endIndex += 1;
+  }
+  if (endIndex <= startIndex + 1) return track;
+
+  const sectionTrack: Track = Object.freeze({
+    name: track.name,
+    points: Object.freeze(track.points.slice(startIndex, endIndex + 1)),
+    timestampedPointCount: track.timestampedPointCount,
+  });
+  const correctedPoints = correction.option === "smoothHairpin"
+    ? smoothHairpinTrack(sectionTrack.points, context)
+    : smoothTrack(sectionTrack, Object.freeze({
+        ...defaultTrackSmoothingOptions,
+        [correction.option]: true,
+      }), context, spiralFitParameters).points;
+  if (correctedPoints === sectionTrack.points || correctedPoints.length < 2) return track;
+
+  return Object.freeze({
+    name: track.name,
+    points: Object.freeze([
+      ...track.points.slice(0, startIndex),
+      track.points[startIndex],
+      ...correctedPoints.slice(1, -1),
+      track.points[endIndex],
+      ...track.points.slice(endIndex + 1),
+    ]),
+    timestampedPointCount: track.timestampedPointCount,
+  });
+};
+
+export const applyTrackSectionCorrections = (
+  track: Track,
+  corrections: readonly TrackSectionCorrection[],
+  context: TrackSmoothingContext,
+  spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
+): Track => [...corrections].sort((left, right) => right.sectionStartMeters - left.sectionStartMeters).reduce(
+  (current, correction) => applyTrackSectionCorrection(current, correction, context, spiralFitParameters),
+  track,
+);

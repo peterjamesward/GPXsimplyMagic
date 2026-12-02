@@ -13,6 +13,15 @@ import {
   resetRouteCamera,
 } from "./cameraControls";
 import { parseGpx, type Track } from "./gpx";
+import {
+  analysisOptionColors,
+  createAnalysisRouteOverlay,
+  createProfileRoutePoints,
+  getCorrespondingTrackSectionPoints,
+  getTrackSectionPoints,
+  originalRouteOverlayColor,
+  type AnalysisRouteOverlay,
+} from "./analysisOverlay";
 import { createTimestampedGpxFilename, serializeGpx } from "./gpxExport";
 import {
   createTrackMeshData,
@@ -59,11 +68,18 @@ import {
   type AppModel,
   type ViewMode,
 } from "./app";
-import { renderAnomalyHelp, renderRideControls, renderSpiralFitControls } from "./appDom";
+import { renderAnomalyHelp, renderRideControls, renderRouteAnalysis, renderSpiralFitControls } from "./appDom";
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
-import { smoothTrack, type TrackSmoothingOption } from "./trackSmoothing";
+import {
+  applyTrackSectionCorrections,
+  smoothTrack,
+  type TrackSmoothingContext,
+  type TrackSmoothingOption,
+} from "./trackSmoothing";
 import { SpiralFitError, type SpiralFitParameter } from "./trackSpiralFit";
+import { analyzeRoute, type RouteAnalysisStatus, type RouteElevationStatus } from "./routeAnalysis";
+import { getRecommendationCorrection } from "./routeAnalysis";
 import "./styles.css";
 
 type TerrainMap = ReturnType<typeof import("./maplibreTerrain").createTerrainMap>;
@@ -104,6 +120,9 @@ const spiralFitMinimumRadius = document.querySelector<HTMLInputElement>("#spiral
 const spiralFitMinimumRadiusValue = document.querySelector<HTMLOutputElement>("#spiral-fit-minimum-radius-value");
 const trackSmoothingControls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]"));
 const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
+const routeAnalysisElement = document.querySelector<HTMLElement>("#route-analysis");
+const analysisSelectionLabel = document.querySelector<HTMLElement>("#analysis-selection-label");
+const rideAnalysisRange = document.querySelector<HTMLElement>("#ride-analysis-range");
 
 if (
   canvas === null ||
@@ -141,6 +160,9 @@ if (
   spiralFitMinimumRadius === null ||
   spiralFitMinimumRadiusValue === null ||
   downloadTrackButton === null ||
+  routeAnalysisElement === null ||
+  analysisSelectionLabel === null ||
+  rideAnalysisRange === null ||
   trackSmoothingControls.length !== 8
 ) {
   throw new Error("The route viewer page is missing required elements.");
@@ -168,6 +190,8 @@ let demSmoothingDataReady = false;
 let demSmoothingUnavailable = false;
 let synchronizeRideFrameLoop = (): void => {};
 let resetRideFrameLoopClock = (): void => {};
+let synchronizeAnalysisOverlays = (): void => {};
+let analysisOverlayRevision = 0;
 
 const renderAppView = (model: AppModel, message?: AppMessage): void => {
   const view = viewApp(model);
@@ -191,6 +215,23 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   terrainControl.hidden = view.terrainControlHidden;
   roadSurfaceControl.hidden = view.terrainControlHidden;
   rideControls.hidden = view.rideControlsHidden;
+  const analysisRecommendation = model.routeAnalysis?.recommendations.find(({ sectionId }) =>
+    sectionId === model.selectedAnalysisSectionId,
+  );
+  const analysisSection = model.routeAnalysis?.sections.find(({ id }) => id === model.selectedAnalysisSectionId);
+  const selectedAnalysisRange = analysisRecommendation !== undefined &&
+    analysisRecommendation.sectionStartMeters !== null && analysisRecommendation.sectionEndMeters !== null
+    ? { startDistanceMeters: analysisRecommendation.sectionStartMeters, endDistanceMeters: analysisRecommendation.sectionEndMeters }
+    : analysisSection;
+  const rangeStart = selectedAnalysisRange === undefined || selectedAnalysisRange === null || model.totalDistanceMeters <= 0
+    ? 0
+    : Math.max(0, Math.min(100, (selectedAnalysisRange.startDistanceMeters / model.totalDistanceMeters) * 100));
+  const rangeEnd = selectedAnalysisRange === undefined || selectedAnalysisRange === null || model.totalDistanceMeters <= 0
+    ? 0
+    : Math.max(rangeStart, Math.min(100, (selectedAnalysisRange.endDistanceMeters / model.totalDistanceMeters) * 100));
+  rideAnalysisRange.hidden = selectedAnalysisRange === undefined || selectedAnalysisRange === null;
+  rideAnalysisRange.style.setProperty("--section-start", `${rangeStart}%`);
+  rideAnalysisRange.style.setProperty("--section-width", `${rangeEnd - rangeStart}%`);
   viewerRouteTitle.textContent = view.routeTitle;
   emptyState.hidden = view.emptyStateHidden;
   viewer.classList.toggle("is-dragging", view.isDraggingFile);
@@ -204,6 +245,9 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   });
   renderSpiralFitControls(spiralFitControlElements, view);
   renderAnomalyHelp(anomalyHelp, view.anomalousPointCount);
+  if (message?.type !== "AnalysisRecommendationHovered") {
+    renderRouteAnalysis(routeAnalysisElement, view.routeAnalysis, view);
+  }
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);
@@ -230,6 +274,7 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
     trackSmoothingStatus.textContent = "Available road and elevation data is applied across all views; unmatched areas retain GPX values.";
   }
   renderRideControls(rideControlElements, view.ride);
+  synchronizeAnalysisOverlays();
   statusMessage.textContent = view.statusMessage;
   statusMessage.classList.toggle("is-error", view.statusIsError);
   engineError.hidden = view.viewerError === null;
@@ -333,6 +378,41 @@ const initializeViewer = async (): Promise<void> => {
         }
         syncMapCameraToRoute();
       }
+    };
+
+    const focusAnalysisSection = (sectionId: string): void => {
+      const analysis = model().routeAnalysis;
+      const section = analysis?.sections.find(({ id }) => id === sectionId);
+      const recommendation = analysis?.recommendations.find(({ sectionId: id }) => id === sectionId);
+      const startDistanceMeters = recommendation?.sectionStartMeters ?? section?.startDistanceMeters;
+      const endDistanceMeters = recommendation?.sectionEndMeters ?? section?.endDistanceMeters;
+      const geometry = activeGeometry;
+      if (startDistanceMeters === undefined || endDistanceMeters === undefined || geometry === null || geometry.routePoints.length === 0) return;
+      const targetDistance = (startDistanceMeters + endDistanceMeters) / 2;
+      const pointIndex = geometry.routePoints.reduce((bestIndex, point, index, points) =>
+        Math.abs(point.distanceMeters - targetDistance) < Math.abs(points[bestIndex].distanceMeters - targetDistance)
+          ? index
+          : bestIndex,
+      0);
+      const point = geometry.routePoints[pointIndex];
+      if (point === undefined) return;
+      const viewport = getCameraViewport();
+      const metersPerPixel = (endDistanceMeters - startDistanceMeters) / Math.max(100, viewport.width * 0.7);
+      centerCameraOnTrackPoint(camera, point);
+      const radius = trackProjection === null
+        ? null
+        : getRouteCameraRadiusForMetersPerPixel(
+            metersPerPixel,
+            activeTrackPoints[pointIndex]?.latitude ?? 0,
+            { width: viewport.width, height: viewport.height },
+            trackProjection,
+            camera.fov,
+          );
+      if (radius !== null) camera.radius = radius;
+      const profileWidth = profileCanvas.getBoundingClientRect().width;
+      profileView?.focusOnPoint(pointIndex, (endDistanceMeters - startDistanceMeters) / Math.max(100, profileWidth * 0.7));
+      syncMapCameraToRoute();
+      clearSceneHover();
     };
 
     const routeMapSync = createRouteMapSync({
@@ -517,7 +597,7 @@ const initializeViewer = async (): Promise<void> => {
       dispatch({ type: "SetRoadSurfaceWhite", white: whiteRoadSurfaceToggle.checked });
     });
 
-    const renderTrack = (track: Track): void => {
+    const renderTrack = (track: Track, trackRequestId: number): void => {
       terrainRequestController?.abort();
       if (terrainZoomTimer !== null) {
         window.clearTimeout(terrainZoomTimer);
@@ -533,7 +613,127 @@ const initializeViewer = async (): Promise<void> => {
       terrainRequestController = requestController;
       let fullRouteDemLoadPending = false;
       let fullRouteDemLoadAttempted = false;
+      let analysisMapStatus: RouteAnalysisStatus = "loading";
+      let analysisElevationStatus: RouteElevationStatus = "not-loaded";
       const baseGeometry = createTrackMeshData(track.points);
+      const getCorrectionContext = (): TrackSmoothingContext => ({
+        projection: baseGeometry.projection,
+        roads: activeTerrainFeatures.roads,
+        elevationAt: bestTerrainDem?.elevationAt,
+      });
+      let previousAnalysisKey = "";
+      synchronizeAnalysisOverlays = (): void => {
+        const current = model();
+        const analysisKey = JSON.stringify({
+          revision: analysisOverlayRevision,
+          trackRequestId: current.trackRequestId,
+          selected: current.selectedAnalysisSectionId,
+          hovered: current.hoveredAnalysisRecommendationId,
+          corrections: current.routeSectionCorrections.map(({ id }) => id),
+          hasAnalysis: current.routeAnalysis !== null,
+        });
+        if (analysisKey === previousAnalysisKey) return;
+        previousAnalysisKey = analysisKey;
+        const analysis = current.routeAnalysis;
+        const selectedSection = analysis?.sections.find(({ id }) => id === current.selectedAnalysisSectionId);
+        const selectedRecommendation = analysis?.recommendations.find(({ sectionId }) => sectionId === current.selectedAnalysisSectionId);
+        const selectedRange = selectedRecommendation !== undefined &&
+          selectedRecommendation.sectionStartMeters !== null && selectedRecommendation.sectionEndMeters !== null
+          ? Object.freeze({
+              startDistanceMeters: selectedRecommendation.sectionStartMeters,
+              endDistanceMeters: selectedRecommendation.sectionEndMeters,
+            })
+          : selectedSection === undefined
+          ? null
+          : Object.freeze({
+              startDistanceMeters: selectedSection.startDistanceMeters,
+              endDistanceMeters: selectedSection.endDistanceMeters,
+            });
+        const correctionsAreRendered = !current.isTrackSmoothingPending &&
+          current.routeSectionCorrections.length > 0 &&
+          current.processedTrack !== null &&
+          current.processedTrack !== track;
+        const selectedPoints = selectedRange === null
+          ? Object.freeze([])
+          : correctionsAreRendered && current.processedTrack !== null
+            ? getCorrespondingTrackSectionPoints(track.points, current.processedTrack.points, selectedRange) ??
+              getTrackSectionPoints(track.points, selectedRange)
+            : getTrackSectionPoints(track.points, selectedRange);
+        const hovered = analysis?.recommendations.find(({ id }) => id === current.hoveredAnalysisRecommendationId);
+        const overlays: AnalysisRouteOverlay[] = [];
+        const importedProfilePoints = correctionsAreRendered ? createProfileRoutePoints(track.points) : null;
+        if (correctionsAreRendered) {
+          current.routeSectionCorrections.forEach((correction) => {
+            const original = createAnalysisRouteOverlay(
+              `original:${correction.id}`,
+              originalRouteOverlayColor,
+              "original",
+              track.points,
+              track.points,
+              {
+                startDistanceMeters: correction.sectionStartMeters,
+                endDistanceMeters: correction.sectionEndMeters,
+              },
+              importedProfilePoints ?? undefined,
+            );
+            if (original !== null) overlays.push(original);
+          });
+        }
+        const hoveredCorrection = hovered === undefined ? null : getRecommendationCorrection(hovered);
+        const hoveredCorrectionIsRendered = hoveredCorrection !== null && correctionsAreRendered &&
+          current.routeSectionCorrections.some(({ id }) => id === hoveredCorrection.id);
+        if (hoveredCorrection !== null && !hoveredCorrectionIsRendered) {
+          try {
+            const candidateCorrections = current.routeSectionCorrections.some(({ id }) => id === hoveredCorrection.id)
+              ? current.routeSectionCorrections
+              : [...current.routeSectionCorrections, hoveredCorrection];
+            const candidate = applyTrackSectionCorrections(
+              track,
+              candidateCorrections,
+              getCorrectionContext(),
+              current.spiralFitParameters,
+            );
+            const candidateProfilePoints = createProfileRoutePoints(candidate.points);
+            const preview = createAnalysisRouteOverlay(
+              hoveredCorrection.id,
+              analysisOptionColors[hoveredCorrection.option],
+              "preview",
+              track.points,
+              candidate.points,
+              {
+                startDistanceMeters: hoveredCorrection.sectionStartMeters,
+                endDistanceMeters: hoveredCorrection.sectionEndMeters,
+              },
+              candidateProfilePoints,
+            );
+            if (preview !== null) overlays.push(preview);
+          } catch {
+            // An infeasible preview is omitted; applying it reports the fitting error.
+          }
+        }
+        routeRenderer.setAnalysisOverlays(overlays, selectedPoints);
+        mapController?.setAnalysisOverlays(overlays, selectedPoints);
+        profileView?.setAnalysisOverlays(overlays, selectedRange);
+        analysisSelectionLabel.hidden = selectedRange === null;
+        analysisSelectionLabel.textContent = selectedRange === null
+          ? ""
+          : `Highlighted ${selectedRecommendation === undefined ? "report section" : "recommendation"} · ${(selectedRange.startDistanceMeters / 1000).toFixed(1)}–${(selectedRange.endDistanceMeters / 1000).toFixed(1)} km`;
+      };
+      const refreshRouteAnalysis = (): void => {
+        analysisOverlayRevision += 1;
+        dispatch({
+          type: "RouteAnalysisUpdated",
+          requestId: trackRequestId,
+          analysis: analyzeRoute(track, {
+            geometry: baseGeometry,
+            mapStatus: analysisMapStatus,
+            mapFeatures: activeTerrainFeatures,
+            elevationStatus: analysisElevationStatus,
+            elevationAt: bestTerrainDem?.elevationAt,
+            elevationSource: bestTerrainDem === null ? null : getTerrainElevationSourceLabel(bestTerrainDem),
+          }),
+        });
+      };
       let geometry = baseGeometry;
       let routeConstraintIndex = createRouteConstraintIndex(geometry.routePoints);
       let gradientCurtain = createGradientCurtainMeshData(geometry);
@@ -647,6 +847,7 @@ const initializeViewer = async (): Promise<void> => {
           geometry.projection.sceneUnitsPerMeter,
         );
         routeRenderer.setRoute(geometry, gradientCurtain, roadMarkings);
+        analysisOverlayRevision += 1;
         routeRenderer.setTerrainVisible(model().terrainVisible);
         hoverOverlay.setRoute(geometry);
         rideRenderer?.setRoute(geometry);
@@ -661,6 +862,7 @@ const initializeViewer = async (): Promise<void> => {
       };
       activeTerrainLoader = createTerrainDemLoader(geometry, requestController.signal);
       setDisplayedTrack(track, true);
+      refreshRouteAnalysis();
       renderLandscape(null, activeTerrainFeatures, 65, true);
       const initialMapZoom = currentTerrainView()?.zoom ?? 8;
       const getGridSizeAtZoom = (mapZoom: number): number =>
@@ -680,6 +882,8 @@ const initializeViewer = async (): Promise<void> => {
       loadFullRouteDem = (): void => {
         if (fullRouteDemLoadPending || fullRouteDemLoadAttempted || activeTerrainLoader === null) return;
         fullRouteDemLoadPending = true;
+        analysisElevationStatus = "route-loading";
+        refreshRouteAnalysis();
         const loader = activeTerrainLoader;
         void loader(15).then((terrainDem) => {
           if (requestId !== terrainRequestId) return;
@@ -688,6 +892,8 @@ const initializeViewer = async (): Promise<void> => {
           demSmoothingDataReady = true;
           bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
           elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(bestTerrainDem)}`;
+          analysisElevationStatus = "route-loaded";
+          refreshRouteAnalysis();
           if (model().trackSmoothingOptions.useDemElevations) {
             dispatch({ type: "RefreshTrackSmoothing" });
           } else {
@@ -704,6 +910,8 @@ const initializeViewer = async (): Promise<void> => {
           fullRouteDemLoadAttempted = true;
           demSmoothingDataReady = true;
           demSmoothingUnavailable = true;
+          analysisElevationStatus = "route-unavailable";
+          refreshRouteAnalysis();
           dispatch({ type: "SetStatus", message: "Full-route DEM unavailable; retaining GPX elevations where samples are missing." });
         });
       };
@@ -775,6 +983,10 @@ const initializeViewer = async (): Promise<void> => {
             terrainCoverageAttempts.delete(requestedCoverageKey);
             bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
             elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(terrainDem)}`;
+            if (analysisElevationStatus === "not-loaded" || analysisElevationStatus === "view-only") {
+              analysisElevationStatus = "view-only";
+              refreshRouteAnalysis();
+            }
             if (model().trackSmoothingOptions.useDemElevations) {
               dispatch({ type: "RefreshTrackSmoothing" });
             } else {
@@ -814,6 +1026,8 @@ const initializeViewer = async (): Promise<void> => {
         void loadOpenStreetMapFeatures(geometry, requestController.signal).then((features) => {
           if (requestId !== terrainRequestId) return;
           activeTerrainFeatures = features;
+          analysisMapStatus = "available";
+          refreshRouteAnalysis();
           roadSmoothingDataReady = true;
           if (model().trackSmoothingOptions.alignToRoads) {
             dispatch({ type: "RefreshTrackSmoothing" });
@@ -835,6 +1049,8 @@ const initializeViewer = async (): Promise<void> => {
             return;
           }
           roadSmoothingDataReady = true;
+          analysisMapStatus = "unavailable";
+          refreshRouteAnalysis();
           dispatch({ type: "SetStatus", message: "Map features remain unavailable; using procedural scenery and unsnapped routes." });
           if (model().trackSmoothingOptions.alignToRoads) dispatch({ type: "RefreshTrackSmoothing" });
         });
@@ -896,7 +1112,7 @@ const initializeViewer = async (): Promise<void> => {
           break;
         case "RenderTrack":
           try {
-            renderTrack(effect.track);
+            renderTrack(effect.track, effect.requestId);
           } catch (error) {
             send({
               type: "TrackRenderFailed",
@@ -944,6 +1160,59 @@ const initializeViewer = async (): Promise<void> => {
               });
             }
           }, 32);
+          break;
+        case "ComputeRouteSectionCorrections":
+          if (smoothingComputeTimer !== null) window.clearTimeout(smoothingComputeTimer);
+          smoothingComputeTimer = window.setTimeout(() => {
+            smoothingComputeTimer = null;
+            if (model().track !== effect.track || model().trackRequestId !== effect.requestId) return;
+            try {
+              if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
+              const track = applyTrackSectionCorrections(effect.track, effect.corrections, {
+                projection: activeGeometry.projection,
+                roads: activeTerrainFeatures.roads,
+                ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
+              }, effect.spiralFitParameters);
+              send({
+                type: "RouteSectionCorrectionsComputed",
+                requestId: effect.requestId,
+                sourceTrack: effect.track,
+                corrections: effect.corrections,
+                previousCorrections: effect.previousCorrections,
+                track,
+              });
+            } catch (error) {
+              send({
+                type: "RouteSectionCorrectionsFailed",
+                requestId: effect.requestId,
+                sourceTrack: effect.track,
+                corrections: effect.corrections,
+                previousCorrections: effect.previousCorrections,
+                message: error instanceof Error ? error.message : "Unable to apply this section correction.",
+              });
+            }
+          }, 32);
+          break;
+        case "RenderRouteSectionCorrections":
+          try {
+            renderSmoothedTrack(effect.track);
+            send({
+              type: "RouteSectionCorrectionsRendered",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              corrections: effect.corrections,
+              track: effect.track,
+            });
+          } catch (error) {
+            send({
+              type: "RouteSectionCorrectionsFailed",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              corrections: effect.corrections,
+              previousCorrections: effect.previousCorrections,
+              message: error instanceof Error ? error.message : "Unable to render the selected section correction.",
+            });
+          }
           break;
         case "RenderSmoothedTrack":
           try {
@@ -1030,6 +1299,37 @@ const initializeViewer = async (): Promise<void> => {
         option,
         enabled: control.checked,
       }));
+    });
+    routeAnalysisElement.addEventListener("click", (event: MouseEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const action = event.target.closest<HTMLButtonElement>("[data-analysis-recommendation-id]")?.dataset.analysisRecommendationId;
+      if (action !== undefined) {
+        const recommendation = model().routeAnalysis?.recommendations.find(({ id }) => id === action);
+        if (recommendation?.sectionId !== null && recommendation?.sectionId !== undefined) {
+          focusAnalysisSection(recommendation.sectionId);
+        }
+        dispatch({ type: "AnalysisRecommendationToggled", recommendationId: action });
+        return;
+      }
+      const sectionId = event.target.closest<HTMLButtonElement>("[data-analysis-section-id]")?.dataset.analysisSectionId;
+      if (sectionId !== undefined && sectionId.length > 0) {
+        dispatch({ type: "AnalysisSectionSelected", sectionId });
+        focusAnalysisSection(sectionId);
+      }
+    });
+    routeAnalysisElement.addEventListener("pointerover", (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const recommendation = event.target.closest<HTMLElement>("[data-analysis-recommendation]");
+      if (recommendation !== null) {
+        dispatch({ type: "AnalysisRecommendationHovered", recommendationId: recommendation.dataset.analysisRecommendation ?? null });
+      }
+    });
+    routeAnalysisElement.addEventListener("pointerout", (event: PointerEvent) => {
+      if (!(event.target instanceof Element)) return;
+      const recommendation = event.target.closest<HTMLElement>("[data-analysis-recommendation]");
+      if (recommendation !== null && !recommendation.contains(event.relatedTarget as Node | null)) {
+        dispatch({ type: "AnalysisRecommendationHovered", recommendationId: null });
+      }
     });
     const spiralFitParameterControls: readonly Readonly<{ input: HTMLInputElement; parameter: SpiralFitParameter }>[] = [
       { input: spiralFitMaximumTranslation, parameter: "maximumTranslationMeters" },

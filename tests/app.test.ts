@@ -3,6 +3,7 @@ import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
 import { defaultSpiralFitParameters } from "../src/trackSpiralFit";
+import { analyzeRoute } from "../src/routeAnalysis";
 
 const track: Track = Object.freeze({
   name: "Test route",
@@ -32,6 +33,86 @@ describe("Elm-style application state", () => {
     expect(loaded.model.isLoadingTrack).toBe(false);
     expect(loaded.model.totalDistanceMeters).toBeGreaterThan(50);
     expect(loaded.effects[0]).toMatchObject({ type: "RenderTrack", track, requestId: 2 });
+  });
+
+  it("ignores route-analysis results from a prior GPX request", () => {
+    const loaded = loadTrack();
+    const analysis = analyzeRoute(track);
+    const stale = updateApp(loaded.model, {
+      type: "RouteAnalysisUpdated",
+      requestId: loaded.model.trackRequestId - 1,
+      analysis,
+    });
+    const current = updateApp(loaded.model, {
+      type: "RouteAnalysisUpdated",
+      requestId: loaded.model.trackRequestId,
+      analysis,
+    });
+
+    expect(stale.model).toBe(loaded.model);
+    expect(current.model.routeAnalysis).toBe(analysis);
+  });
+
+  it("applies and reverses a recommendation as a section-scoped Elm transition", () => {
+    const denseTrack: Track = Object.freeze({
+      name: "Dense route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: Math.sin(index / 5),
+      }))),
+    });
+    let model = loadTrack().model;
+    model = updateApp(model, {
+      type: "TrackParsed",
+      requestId: model.trackRequestId,
+      track: denseTrack,
+      fileName: "dense.gpx",
+    }).model;
+    const analysis = analyzeRoute(denseTrack);
+    model = updateApp(model, { type: "RouteAnalysisUpdated", requestId: model.trackRequestId, analysis }).model;
+    const recommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(recommendation).toBeDefined();
+    if (recommendation === undefined) return;
+
+    const selected = updateApp(model, { type: "AnalysisSectionSelected", sectionId: recommendation.sectionId });
+    expect(selected.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    model = selected.model;
+    model = updateApp(model, { type: "AnalysisRecommendationHovered", recommendationId: recommendation.id }).model;
+    const applied = updateApp(model, { type: "AnalysisRecommendationToggled", recommendationId: recommendation.id });
+    expect(applied.model.routeSectionCorrections.map(({ id }) => id)).toEqual([recommendation.id]);
+    expect(applied.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    expect(applied.model.hoveredAnalysisRecommendationId).toBeNull();
+    expect(applied.model.isTrackSmoothingPending).toBe(true);
+    expect(applied.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections", corrections: applied.model.routeSectionCorrections });
+
+    const correctionEffect = applied.effects[0];
+    expect(correctionEffect?.type).toBe("ComputeRouteSectionCorrections");
+    if (correctionEffect?.type !== "ComputeRouteSectionCorrections") return;
+    const computed = updateApp(applied.model, {
+      type: "RouteSectionCorrectionsComputed",
+      requestId: correctionEffect.requestId,
+      sourceTrack: correctionEffect.track,
+      corrections: correctionEffect.corrections,
+      previousCorrections: correctionEffect.previousCorrections,
+      track: denseTrack,
+    });
+    expect(computed.effects[0]).toMatchObject({ type: "RenderRouteSectionCorrections", track: denseTrack });
+    const renderEffect = computed.effects[0];
+    if (renderEffect?.type !== "RenderRouteSectionCorrections") return;
+    const rendered = updateApp(computed.model, {
+      type: "RouteSectionCorrectionsRendered",
+      requestId: renderEffect.requestId,
+      sourceTrack: renderEffect.sourceTrack,
+      corrections: renderEffect.corrections,
+      track: renderEffect.track,
+    });
+    expect(rendered.model.isTrackSmoothingPending).toBe(false);
+
+    const removed = updateApp(rendered.model, { type: "AnalysisRecommendationToggled", recommendationId: recommendation.id });
+    expect(removed.model.routeSectionCorrections).toEqual([]);
+    expect(removed.model.isTrackSmoothingPending).toBe(true);
+    expect(removed.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections", corrections: [] });
   });
 
   it("pauses on every first activation, including after speed changes and resume", () => {

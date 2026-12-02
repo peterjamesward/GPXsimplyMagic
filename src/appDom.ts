@@ -1,4 +1,7 @@
 import type { AppView } from "./appView";
+import type { RouteAnalysis, RouteAnalysisRecommendation } from "./routeAnalysis";
+import { getRecommendationCorrection } from "./routeAnalysis";
+import { analysisOptionColors } from "./analysisOverlay";
 
 export type RideControlElements = Readonly<{
   rewindButton: HTMLButtonElement;
@@ -14,6 +17,134 @@ export type SpiralFitControlElements = Readonly<{
   minimumRadius: HTMLInputElement;
   minimumRadiusValue: HTMLOutputElement;
 }>;
+
+const appendTextElement = (parent: HTMLElement, tagName: "p" | "h4" | "summary", text: string, className?: string): HTMLElement => {
+  const element = document.createElement(tagName);
+  element.textContent = text;
+  if (className !== undefined) element.className = className;
+  parent.append(element);
+  return element;
+};
+
+const getMapAnalysisText = (analysis: RouteAnalysis): string => {
+  if (analysis.mapStatus === "loading") return "Map context: loading road and land-use features.";
+  if (analysis.mapStatus === "unavailable") return "Map context: unavailable; no road or land-use conclusions are drawn.";
+  if (analysis.mappedRoadCount === 0) return "Map context: no road lines were returned for this route area.";
+  return `Map context: ${analysis.mappedRoadCount.toLocaleString()} road features · ${analysis.roadSnapEligiblePercent ?? 0}% of samples within 5 m · ${analysis.roadMatchPercent ?? 0}% within 20 m · ${analysis.mainRoadPercent ?? 0}% near major roads.`;
+};
+
+const getElevationAnalysisText = (analysis: RouteAnalysis): string => {
+  if (analysis.elevationStatus === "route-loading") return "Height context: requesting route-wide samples…";
+  if (analysis.elevationStatus === "route-unavailable") return "Height context: route-wide samples unavailable.";
+  if (analysis.elevationSampleCount !== null && analysis.elevationSampleTotal !== null) {
+    const coverage = `${analysis.elevationSampleCount}/${analysis.elevationSampleTotal} spaced samples`;
+    const source = analysis.elevationSource === null ? "" : ` · ${analysis.elevationSource}`;
+    return analysis.elevationStatus === "route-loaded"
+      ? `Height coverage: ${coverage}${source}. Coverage is not an accuracy check.`
+      : `Visible-view cache only: ${coverage}${source}; this is not full-route coverage.`;
+  }
+  return "Height context: not checked across the route.";
+};
+
+const renderRecommendation = (parent: HTMLElement, recommendation: RouteAnalysisRecommendation, view: AppView): void => {
+  const item = document.createElement("li");
+  item.className = "route-analysis-recommendation";
+  item.dataset.analysisRecommendation = recommendation.id;
+  const content = document.createElement("button");
+  content.type = "button";
+  content.className = "route-analysis-item";
+  content.dataset.analysisSectionId = recommendation.sectionId ?? "";
+  content.setAttribute("aria-pressed", String(recommendation.sectionId === view.selectedAnalysisSectionId));
+  if (recommendation.option !== null) {
+    const swatch = document.createElement("span");
+    swatch.className = "route-analysis-color";
+    swatch.style.setProperty("--recommendation-color", analysisOptionColors[recommendation.option]);
+    swatch.setAttribute("aria-hidden", "true");
+    content.append(swatch);
+  }
+  appendTextElement(content, "h4", recommendation.title);
+  if (recommendation.sectionStartMeters !== null && recommendation.sectionEndMeters !== null) {
+    appendTextElement(
+      content,
+      "p",
+      `${(recommendation.sectionStartMeters / 1000).toFixed(2)}–${(recommendation.sectionEndMeters / 1000).toFixed(2)} km`,
+      "route-analysis-range",
+    );
+  }
+  appendTextElement(content, "p", recommendation.reason, "route-analysis-reason");
+  appendTextElement(content, "p", recommendation.explanation);
+  item.append(content);
+  const correction = getRecommendationCorrection(recommendation);
+  const applied = correction !== null && view.routeSectionCorrections.some(({ id }) => id === correction.id);
+  if (recommendation.option !== null) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "route-analysis-action";
+    button.dataset.analysisRecommendationId = recommendation.id;
+    button.setAttribute("aria-pressed", String(applied));
+    button.disabled = view.trackSmoothingPending;
+    button.textContent = applied ? "Remove correction" : "Apply to this section";
+    item.append(button);
+  }
+  parent.append(item);
+};
+
+export const renderRouteAnalysis = (
+  container: HTMLElement,
+  analysis: RouteAnalysis | null,
+  view: AppView,
+): void => {
+  const sectionsOpen = container.querySelector<HTMLDetailsElement>(".route-analysis-sections")?.open ?? false;
+  container.replaceChildren();
+  if (analysis === null) {
+    appendTextElement(container, "p", "Load a GPX route to analyze its source, road context, and notable sections.");
+    return;
+  }
+
+  appendTextElement(
+    container,
+    "p",
+    `${analysis.distanceKm.toFixed(2)} km · ${analysis.pointCount.toLocaleString()} points · ${Math.round(analysis.pointsPerKm)} points/km`,
+    "route-analysis-summary",
+  );
+  appendTextElement(container, "p", analysis.sourceDescription, "route-analysis-evidence");
+  appendTextElement(container, "p", getMapAnalysisText(analysis), "route-analysis-evidence");
+  appendTextElement(container, "p", getElevationAnalysisText(analysis), "route-analysis-evidence");
+  appendTextElement(
+    container,
+    "p",
+    "Advice is indicative, not an automatic correction. Ground-height data may disagree with bridges and tunnels; GPX/DEM elevation accuracy is not compared yet.",
+    "route-analysis-caveat",
+  );
+
+  const recommendations = document.createElement("ul");
+  recommendations.className = "route-analysis-recommendations";
+  analysis.recommendations.forEach((recommendation) => renderRecommendation(recommendations, recommendation, view));
+  container.append(recommendations);
+
+  const sectionDetails = document.createElement("details");
+  sectionDetails.className = "route-analysis-sections";
+  sectionDetails.open = sectionsOpen;
+  appendTextElement(sectionDetails, "summary", `Sections to review (${analysis.sections.length})`);
+  if (analysis.sections.length === 0) {
+    appendTextElement(sectionDetails, "p", "No notable map or bend patterns detected in the available evidence.");
+  } else {
+    const sectionList = document.createElement("ul");
+    analysis.sections.forEach((section) => {
+      const item = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "route-analysis-section";
+      button.dataset.analysisSectionId = section.id;
+      button.setAttribute("aria-pressed", String(section.id === view.selectedAnalysisSectionId));
+      button.textContent = `${section.startDistanceKm.toFixed(1)}–${section.endDistanceKm.toFixed(1)} km · ${section.characteristics.join(", ")}`;
+      item.append(button);
+      sectionList.append(item);
+    });
+    sectionDetails.append(sectionList);
+  }
+  container.append(sectionDetails);
+};
 
 export const renderAnomalyHelp = (element: HTMLElement, count: number): void => {
   const countText = count === 1 ? "1 point" : `${count} points`;
