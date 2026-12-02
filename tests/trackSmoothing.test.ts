@@ -334,6 +334,32 @@ describe("track smoothing", () => {
     expect(track.points.map((point) => point.elevationMeters)).toEqual([100, 110, 120]);
   });
 
+  it("applies the spiral fit after earlier route corrections", () => {
+    const track = createTrack([
+      { latitude: 0, longitude: 0, elevationMeters: 10 },
+      { latitude: 0, longitude: 30 / 111_320, elevationMeters: 20 },
+      { latitude: 30 / 111_320, longitude: 30 / 111_320, elevationMeters: 30 },
+    ]);
+    const projection = createTrackMeshData(track.points).projection;
+    const options = Object.freeze({
+      ...defaultTrackSmoothingOptions,
+      fitStraightsAndSpirals: true,
+    });
+
+    const fitted = smoothTrack(track, options, { projection }, {
+      maximumTranslationMeters: 5,
+      minimumRadiusMeters: 3,
+    });
+
+    expect(fitted.points.length).toBeGreaterThan(track.points.length);
+    expect(fitted.points[0]).toEqual(track.points[0]);
+    expect(fitted.points.at(-1)).toEqual(track.points.at(-1));
+    expect(fitted.points.slice(1, -1).every((_point, index) =>
+      (getTrackPointTurnRadiusMeters(fitted.points, index + 1) ?? 0) >= 3 - 0.05,
+    )).toBe(true);
+    expect(Object.isFrozen(fitted.points)).toBe(true);
+  });
+
   it("applies minimum spacing after shape-preserving pruning", () => {
     const points = Array.from({ length: 21 }, (_point, index) => ({
       latitude: 0,

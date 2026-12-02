@@ -57,10 +57,11 @@ import {
   type AppModel,
   type ViewMode,
 } from "./app";
-import { renderAnomalyHelp, renderRideControls } from "./appDom";
+import { renderAnomalyHelp, renderRideControls, renderSpiralFitControls } from "./appDom";
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
 import { smoothTrack, type TrackSmoothingOption } from "./trackSmoothing";
+import { SpiralFitError, type SpiralFitParameter } from "./trackSpiralFit";
 import "./styles.css";
 
 type TerrainMap = ReturnType<typeof import("./maplibreTerrain").createTerrainMap>;
@@ -93,6 +94,10 @@ const elevationSource = document.querySelector<HTMLElement>("#elevation-source")
 const trackSmoothingStatus = document.querySelector<HTMLElement>("#track-smoothing-status");
 const trackSmoothingLoading = document.querySelector<HTMLElement>(".track-smoothing-loading");
 const anomalyHelp = document.querySelector<HTMLElement>("#smooth-obvious-anomalies-help");
+const spiralFitMaximumTranslation = document.querySelector<HTMLInputElement>("#spiral-fit-maximum-translation");
+const spiralFitMaximumTranslationValue = document.querySelector<HTMLOutputElement>("#spiral-fit-maximum-translation-value");
+const spiralFitMinimumRadius = document.querySelector<HTMLInputElement>("#spiral-fit-minimum-radius");
+const spiralFitMinimumRadiusValue = document.querySelector<HTMLOutputElement>("#spiral-fit-minimum-radius-value");
 const trackSmoothingControls = Array.from(document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]"));
 const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
 
@@ -125,8 +130,12 @@ if (
   trackSmoothingStatus === null ||
   trackSmoothingLoading === null ||
   anomalyHelp === null ||
+  spiralFitMaximumTranslation === null ||
+  spiralFitMaximumTranslationValue === null ||
+  spiralFitMinimumRadius === null ||
+  spiralFitMinimumRadiusValue === null ||
   downloadTrackButton === null ||
-  trackSmoothingControls.length !== 7
+  trackSmoothingControls.length !== 8
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -139,6 +148,13 @@ const rideControlElements = {
   progress: rideProgress,
   speed: rideSpeed,
   readout: rideReadout,
+};
+
+const spiralFitControlElements = {
+  maximumTranslation: spiralFitMaximumTranslation,
+  maximumTranslationValue: spiralFitMaximumTranslationValue,
+  minimumRadius: spiralFitMinimumRadius,
+  minimumRadiusValue: spiralFitMinimumRadiusValue,
 };
 
 let roadSmoothingDataReady = false;
@@ -178,14 +194,17 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
     control.checked = view.trackSmoothingOptions[option];
     control.disabled = view.trackSmoothingDisabled;
   });
+  renderSpiralFitControls(spiralFitControlElements, view);
   renderAnomalyHelp(anomalyHelp, view.anomalousPointCount);
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   const selectedSmoothingOptions = Object.values(view.trackSmoothingOptions).some(Boolean);
   trackSmoothingStatus.classList.toggle("is-loading", view.trackSmoothingPending);
-  trackSmoothingStatus.classList.toggle("is-error", view.statusIsError);
+  trackSmoothingStatus.classList.toggle("is-error", view.statusIsError || view.trackSmoothingError !== null);
   trackSmoothingStatus.setAttribute("aria-busy", String(view.trackSmoothingPending));
-  if (view.trackSmoothingPending) {
+  if (view.trackSmoothingError !== null) {
+    trackSmoothingStatus.textContent = `Fit not applied: ${view.trackSmoothingError}${view.trackSmoothingPending ? " Other corrections are updating." : ""}`;
+  } else if (view.trackSmoothingPending) {
     trackSmoothingStatus.textContent = "Please wait — updating the route and views…";
   } else if (view.statusIsError) {
     trackSmoothingStatus.textContent = view.statusMessage;
@@ -875,7 +894,9 @@ const initializeViewer = async (): Promise<void> => {
             const currentModel = model();
             if (currentModel.track !== effect.track ||
               currentModel.trackRequestId !== effect.requestId ||
-              JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options)
+              JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options) ||
+              (effect.options.fitStraightsAndSpirals &&
+                JSON.stringify(currentModel.spiralFitParameters) !== JSON.stringify(effect.spiralFitParameters))
             ) return;
             try {
               if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
@@ -884,12 +905,13 @@ const initializeViewer = async (): Promise<void> => {
                 projection: activeGeometry.projection,
                 roads: activeTerrainFeatures.roads,
                 ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
-              });
+              }, effect.spiralFitParameters);
               send({
                 type: "TrackSmoothingComputed",
                 requestId: effect.requestId,
                 sourceTrack: effect.track,
                 options: effect.options,
+                spiralFitParameters: effect.spiralFitParameters,
                 track,
               });
             } catch (error) {
@@ -898,6 +920,8 @@ const initializeViewer = async (): Promise<void> => {
                 requestId: effect.requestId,
                 sourceTrack: effect.track,
                 options: effect.options,
+                spiralFitParameters: effect.spiralFitParameters,
+                ...(error instanceof SpiralFitError ? { failedOption: "fitStraightsAndSpirals" as const } : {}),
                 message: error instanceof Error ? error.message : "Unable to update the route.",
               });
             }
@@ -911,6 +935,7 @@ const initializeViewer = async (): Promise<void> => {
               requestId: effect.requestId,
               sourceTrack: effect.sourceTrack,
               options: effect.options,
+              spiralFitParameters: effect.spiralFitParameters,
               track: effect.track,
             });
           } catch (error) {
@@ -919,6 +944,7 @@ const initializeViewer = async (): Promise<void> => {
               requestId: effect.requestId,
               sourceTrack: effect.sourceTrack,
               options: effect.options,
+              spiralFitParameters: effect.spiralFitParameters,
               message: error instanceof Error ? error.message : "Unable to render the updated route.",
             });
           }
@@ -982,6 +1008,17 @@ const initializeViewer = async (): Promise<void> => {
         type: "TrackSmoothingOptionChanged",
         option,
         enabled: control.checked,
+      }));
+    });
+    const spiralFitParameterControls: readonly Readonly<{ input: HTMLInputElement; parameter: SpiralFitParameter }>[] = [
+      { input: spiralFitMaximumTranslation, parameter: "maximumTranslationMeters" },
+      { input: spiralFitMinimumRadius, parameter: "minimumRadiusMeters" },
+    ];
+    spiralFitParameterControls.forEach(({ input, parameter }) => {
+      input.addEventListener("input", () => dispatch({
+        type: "TrackSmoothingParameterChanged",
+        parameter,
+        value: Number(input.value),
       }));
     });
     downloadTrackButton.addEventListener("click", () => dispatch({ type: "DownloadTrackRequested" }));

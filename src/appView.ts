@@ -1,6 +1,7 @@
 import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
 import type { TrackSmoothingOptions } from "./trackSmoothing";
+import type { SpiralFitParameters } from "./trackSpiralFit";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -15,6 +16,8 @@ export type AppView = Readonly<{
   terrainVisible: boolean;
   anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
+  spiralFitParameters: SpiralFitParameters;
+  trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
   downloadDisabled: boolean;
@@ -66,6 +69,8 @@ export const viewApp = (model: AppModel): AppView => {
     terrainVisible: model.terrainVisible,
     anomalousPointCount: model.anomalousPointCount,
     trackSmoothingOptions: model.trackSmoothingOptions,
+    spiralFitParameters: model.spiralFitParameters,
+    trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,
     downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack || model.isTrackSmoothingPending,

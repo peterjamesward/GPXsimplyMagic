@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it } from "vitest";
-import { renderAnomalyHelp, renderRideControls } from "../src/appDom";
+import { renderAnomalyHelp, renderRideControls, renderSpiralFitControls } from "../src/appDom";
 import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
@@ -28,6 +28,21 @@ const createElements = () => {
     progress: document.querySelector<HTMLInputElement>("#progress")!,
     speed: document.querySelector<HTMLSelectElement>("#speed")!,
     readout: document.querySelector<HTMLOutputElement>("#readout")!,
+  };
+};
+
+const createSpiralFitElements = () => {
+  document.body.innerHTML = `
+    <input id="maximum-translation" type="range" />
+    <output id="maximum-translation-value"></output>
+    <input id="minimum-radius" type="range" />
+    <output id="minimum-radius-value"></output>
+  `;
+  return {
+    maximumTranslation: document.querySelector<HTMLInputElement>("#maximum-translation")!,
+    maximumTranslationValue: document.querySelector<HTMLOutputElement>("#maximum-translation-value")!,
+    minimumRadius: document.querySelector<HTMLInputElement>("#minimum-radius")!,
+    minimumRadiusValue: document.querySelector<HTMLOutputElement>("#minimum-radius-value")!,
   };
 };
 
@@ -117,5 +132,44 @@ describe("anomaly help popup", () => {
 
     renderAnomalyHelp(help, 0);
     expect(help.title).toContain("0 points would be removed");
+  });
+});
+
+describe("straight and spiral fit controls", () => {
+  it("shows settings and disables the sliders while the fit option is selected", () => {
+    const controls = createSpiralFitElements();
+    const loaded = updateApp(createAppModel(), {
+      type: "TrackParsed",
+      requestId: 0,
+      track,
+      fileName: "route.gpx",
+    });
+    const changed = updateApp(loaded.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "maximumTranslationMeters",
+      value: 8,
+    });
+
+    renderSpiralFitControls(controls, viewApp(changed.model));
+    expect(controls.maximumTranslation.value).toBe("8");
+    expect(controls.maximumTranslationValue.textContent).toBe("8 m");
+    expect(controls.maximumTranslation.disabled).toBe(false);
+    expect(controls.minimumRadius.disabled).toBe(false);
+
+    const enabled = updateApp(changed.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "fitStraightsAndSpirals",
+      enabled: true,
+    });
+    renderSpiralFitControls(controls, viewApp(enabled.model));
+    expect(controls.maximumTranslation.disabled).toBe(true);
+    expect(controls.minimumRadius.disabled).toBe(true);
+
+    const ignoredEdit = updateApp(enabled.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "maximumTranslationMeters",
+      value: 12,
+    });
+    expect(ignoredEdit.model).toBe(enabled.model);
   });
 });

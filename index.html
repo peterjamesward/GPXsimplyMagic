@@ -59,6 +59,21 @@
               <span class="smoothing-option-copy"><strong>Round tight turns</strong><small>Add points for a 3 m minimum radius</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about turn smoothing" title="Replaces sharp corners with inserted points on a smoother arc. The arc can use up to one third of each adjoining segment; corners without enough room for a 3 metre radius are left unchanged.">i</span>
             </label>
+            <label class="smoothing-option" for="smooth-straights-spirals">
+              <input id="smooth-straights-spirals" type="checkbox" data-smoothing-option="fitStraightsAndSpirals" disabled />
+              <span class="smoothing-option-copy"><strong>Fit straights and spirals</strong><small>Prefer sweeping curves; straighten only very large radii</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about straight and spiral fitting" title="Smooths measured route curvature into gradual Euler-spiral transitions, preserving sustained bends. Very large-radius bends may be replaced by straights only when they stay within the maximum translation. Both sliders are hard limits; if no fit satisfies them, this option is switched off and the reason is shown below.">i</span>
+            </label>
+            <div class="spiral-fit-settings">
+              <label class="smoothing-range" for="spiral-fit-maximum-translation">
+                <span>Maximum translation <output id="spiral-fit-maximum-translation-value" for="spiral-fit-maximum-translation">5 m</output></span>
+                <input id="spiral-fit-maximum-translation" type="range" min="1" max="20" step="1" value="5" disabled />
+              </label>
+              <label class="smoothing-range" for="spiral-fit-minimum-radius">
+                <span>Minimum radius <output id="spiral-fit-minimum-radius-value" for="spiral-fit-minimum-radius">5 m</output></span>
+                <input id="spiral-fit-minimum-radius" type="range" min="2" max="30" step="1" value="5" disabled />
+              </label>
+            </div>
             <label class="smoothing-option" for="smooth-gradients">
               <input id="smooth-gradients" type="checkbox" data-smoothing-option="smoothGradient" disabled />
               <span class="smoothing-option-copy"><strong>Smooth gradient changes</strong><small>Spread transitions with inserted points</small></span>

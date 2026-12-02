@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
+import { defaultSpiralFitParameters } from "../src/trackSpiralFit";
 
 const track: Track = Object.freeze({
   name: "Test route",
@@ -84,6 +85,7 @@ describe("Elm-style application state", () => {
       requestId: model.trackRequestId,
       sourceTrack: track,
       options: model.trackSmoothingOptions,
+      spiralFitParameters: model.spiralFitParameters,
       track: modifiedTrack,
     });
     const rendered = updateApp(computed.model, {
@@ -91,6 +93,7 @@ describe("Elm-style application state", () => {
       requestId: model.trackRequestId,
       sourceTrack: track,
       options: model.trackSmoothingOptions,
+      spiralFitParameters: model.spiralFitParameters,
       track: modifiedTrack,
     });
     model = rendered.model;
@@ -167,6 +170,7 @@ describe("Elm-style application state", () => {
       track,
       requestId: loaded.model.trackRequestId,
       options: { ...loaded.model.trackSmoothingOptions, smoothGradient: true },
+      spiralFitParameters: defaultSpiralFitParameters,
     }]);
 
     const stale = updateApp(enabled.model, {
@@ -174,6 +178,7 @@ describe("Elm-style application state", () => {
       requestId: loaded.model.trackRequestId - 1,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
       track,
     });
     expect(stale.model).toBe(enabled.model);
@@ -188,6 +193,7 @@ describe("Elm-style application state", () => {
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
       track,
     });
     expect(staleOptions.model).toBe(disabled.model);
@@ -201,6 +207,7 @@ describe("Elm-style application state", () => {
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
       track: processedTrack,
     });
     expect(applied.model.processedTrack).toBe(track);
@@ -212,12 +219,14 @@ describe("Elm-style application state", () => {
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
     });
     const rendered = updateApp(applied.model, {
       type: "TrackSmoothingRendered",
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
       track: processedTrack,
     });
     expect(rendered.model.processedTrack).toBe(processedTrack);
@@ -239,6 +248,7 @@ describe("Elm-style application state", () => {
       track,
       requestId: loaded.model.trackRequestId,
       options: { ...loaded.model.trackSmoothingOptions, simplifyByTriangleArea: true },
+      spiralFitParameters: defaultSpiralFitParameters,
     }]);
   });
 
@@ -256,7 +266,49 @@ describe("Elm-style application state", () => {
       track,
       requestId: loaded.model.trackRequestId,
       options: { ...loaded.model.trackSmoothingOptions, minimumPointSpacing: true },
+      spiralFitParameters: defaultSpiralFitParameters,
     }]);
+  });
+
+  it("keeps spiral parameters editable only before fitting and rolls back an infeasible fit", () => {
+    const loaded = loadTrack();
+    const changed = updateApp(loaded.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "maximumTranslationMeters",
+      value: 100,
+    });
+    expect(changed.model.spiralFitParameters.maximumTranslationMeters).toBe(20);
+    expect(changed.effects).toEqual([]);
+
+    const enabled = updateApp(changed.model, {
+      type: "TrackSmoothingOptionChanged",
+      option: "fitStraightsAndSpirals",
+      enabled: true,
+    });
+    expect(enabled.effects).toContainEqual(expect.objectContaining({
+      type: "ComputeTrackSmoothing",
+      spiralFitParameters: changed.model.spiralFitParameters,
+    }));
+    expect(updateApp(enabled.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "minimumRadiusMeters",
+      value: 10,
+    }).model).toBe(enabled.model);
+
+    const failureMessage = "The selected radius does not fit within the translation limit.";
+    const failed = updateApp(enabled.model, {
+      type: "TrackSmoothingFailed",
+      requestId: enabled.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
+      failedOption: "fitStraightsAndSpirals",
+      message: failureMessage,
+    });
+    expect(failed.model.trackSmoothingOptions.fitStraightsAndSpirals).toBe(false);
+    expect(failed.model.trackSmoothingError).toBe(failureMessage);
+    expect(viewApp(failed.model).statusIsError).toBe(true);
+    expect(failed.model.isTrackSmoothingPending).toBe(false);
   });
 
   it("exposes the original route's anomaly count for the option help popup", () => {

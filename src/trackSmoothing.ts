@@ -1,8 +1,13 @@
 import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gpx";
 import type { OpenStreetMapRoad } from "./openStreetMap";
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
+import {
+  defaultSpiralFitParameters,
+  fitTrackWithStraightsAndSpirals,
+  type SpiralFitParameters,
+} from "./trackSpiralFit";
 
-export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "smoothGradient";
+export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "fitStraightsAndSpirals" | "smoothGradient";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -30,6 +35,7 @@ export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze
   alignToRoads: false,
   useDemElevations: false,
   minimumTurnRadius: false,
+  fitStraightsAndSpirals: false,
   smoothGradient: false,
 });
 
@@ -563,6 +569,7 @@ export const smoothTrack = (
   track: Track,
   options: TrackSmoothingOptions,
   context: TrackSmoothingContext,
+  spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
 ): Track => {
   let points = track.points;
   if (options.removeAnomalies) {
@@ -579,6 +586,9 @@ export const smoothTrack = (
   }
   if (options.minimumTurnRadius) {
     points = enforceMinimumTurnRadius(points, context.projection);
+  }
+  if (options.fitStraightsAndSpirals) {
+    points = fitTrackWithStraightsAndSpirals(points, context.projection, spiralFitParameters);
   }
   if (options.useDemElevations && context.elevationAt !== undefined) {
     points = applyDemElevations(points, context.elevationAt);
