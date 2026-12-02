@@ -19,6 +19,13 @@ export type MapCameraView = Readonly<{
 
 type ViewportSize = Readonly<{ width: number; height: number }>;
 
+export const getCameraFitViewport = (
+  activeView: "route" | "map" | "ride",
+  routeViewport: ViewportSize,
+  mapViewport: ViewportSize,
+  rideViewport: ViewportSize,
+): ViewportSize => activeView === "map" ? mapViewport : activeView === "ride" ? rideViewport : routeViewport;
+
 export const getCameraSyncViewport = (
   activeView: "route" | "map" | "ride",
   routeViewport: ViewportSize,

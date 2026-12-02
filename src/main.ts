@@ -1,4 +1,5 @@
 import {
+  getCameraFitViewport,
   getCameraSyncViewport,
   getMapCameraView,
   getRouteCameraMetersPerPixel,
@@ -9,6 +10,7 @@ import {
   attachRouteCameraControls,
   centerCameraOnTrackPoint,
   fitCameraToBounds,
+  resetRouteCamera,
 } from "./cameraControls";
 import { parseGpx, type Track } from "./gpx";
 import { createTimestampedGpxFilename, serializeGpx } from "./gpxExport";
@@ -278,6 +280,12 @@ const initializeViewer = async (): Promise<void> => {
       model().activeView,
       canvas.getBoundingClientRect(),
       mapContainer.getBoundingClientRect(),
+    );
+    const getCameraFitSize = () => getCameraFitViewport(
+      model().activeView,
+      canvas.getBoundingClientRect(),
+      mapContainer.getBoundingClientRect(),
+      rideCanvas.getBoundingClientRect(),
     );
 
     const focusTrackPoint = (index: number, metersPerPixel?: number): void => {
@@ -595,7 +603,7 @@ const initializeViewer = async (): Promise<void> => {
           Math.abs(camera.target.y - fittedCamera.targetY) < 1e-6 &&
           Math.abs(camera.target.z - fittedCamera.targetZ) < 1e-6;
         if (fitCamera && cameraUnchanged) {
-          fitCameraToBounds(camera, canvas, {
+          fitCameraToBounds(camera, getCameraFitSize(), {
             ...terrain.bounds,
             minY: Math.min(terrain.bounds.minY, gradientCurtain.bounds.minY),
           });
@@ -634,7 +642,8 @@ const initializeViewer = async (): Promise<void> => {
         hoverOverlay.setRoute(geometry);
         rideRenderer?.setRoute(geometry);
         if (fitCamera) {
-          fitCameraToBounds(camera, canvas, cameraBounds);
+          resetRouteCamera(camera);
+          fitCameraToBounds(camera, getCameraFitSize(), cameraBounds);
           fittedCamera = captureCamera();
         } else {
           updateRideCamera();

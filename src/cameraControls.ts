@@ -24,13 +24,16 @@ const minimumCameraRadius = 0.01;
 const maximumCameraRadius = 1_000_000;
 const minimumCameraNearPlane = 0.0001;
 const minimumCameraFarPlane = 1_000;
+const defaultCameraAlpha = -Math.PI / 2;
+const defaultCameraBeta = 1.08;
+const defaultCameraRadius = 18;
 
 export const createRouteCamera = (): RouteCamera => ({
   renderCamera: new THREE.PerspectiveCamera(45, 1, minimumCameraNearPlane, minimumCameraFarPlane),
   target: new THREE.Vector3(0, 0, 0),
-  alpha: -Math.PI / 2,
-  beta: 1.08,
-  radius: 18,
+  alpha: defaultCameraAlpha,
+  beta: defaultCameraBeta,
+  radius: defaultCameraRadius,
   fov: Math.PI / 4,
   inertialAlphaOffset: 0,
   inertialBetaOffset: 0,
@@ -117,6 +120,18 @@ export const getCameraViewDirection = (camera: RouteCamera): Point3 | null => {
 
 export const centerCameraOnTrackPoint = (camera: RouteCamera, point: Point3): void => {
   camera.target.set(point.x, point.y, point.z);
+  camera.inertialAlphaOffset = 0;
+  camera.inertialBetaOffset = 0;
+  camera.inertialRadiusOffset = 0;
+  camera.inertialPanningX = 0;
+  camera.inertialPanningY = 0;
+};
+
+export const resetRouteCamera = (camera: RouteCamera): void => {
+  camera.target.set(0, 0, 0);
+  camera.alpha = defaultCameraAlpha;
+  camera.beta = defaultCameraBeta;
+  camera.radius = defaultCameraRadius;
   camera.inertialAlphaOffset = 0;
   camera.inertialBetaOffset = 0;
   camera.inertialRadiusOffset = 0;
@@ -233,10 +248,10 @@ export const setOrbitTargetPreservingView = (camera: RouteCamera, target: Point3
 
 export const fitCameraToBounds = (
   camera: RouteCamera,
-  canvas: HTMLCanvasElement,
+  viewport: Readonly<{ width: number; height: number }>,
   bounds: TrackBounds,
 ): boolean => {
-  const { width, height } = canvas.getBoundingClientRect();
+  const { width, height } = viewport;
   if (width <= 0 || height <= 0) {
     return false;
   }

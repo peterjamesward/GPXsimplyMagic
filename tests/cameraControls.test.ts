@@ -14,6 +14,7 @@ import {
   isPrimaryDragPan,
   orbitCameraWithPointerDelta,
   panCameraToPointerAnchor,
+  resetRouteCamera,
   setOrbitTargetPreservingView,
   updateRouteCamera,
   zoomCameraAtPointer,
@@ -23,8 +24,35 @@ import { createTrackMeshData } from "../src/trackGeometry";
 const createCanvas = (left = 100, top = 50, width = 800, height = 600): HTMLCanvasElement => ({
   getBoundingClientRect: () => ({ left, top, width, height }),
 } as HTMLCanvasElement);
+const createViewport = (width: number, height: number) => ({ width, height });
 
 describe("route camera controls", () => {
+  it("resets route camera orientation and pending movement for a new GPX", () => {
+    const camera = createRouteCamera();
+    camera.target.set(12, 8, -4);
+    camera.alpha = 2;
+    camera.beta = 2;
+    camera.radius = 42;
+    camera.inertialAlphaOffset = 1;
+    camera.inertialBetaOffset = 1;
+    camera.inertialRadiusOffset = 1;
+    camera.inertialPanningX = 1;
+    camera.inertialPanningY = 1;
+
+    resetRouteCamera(camera);
+
+    expect(camera.target.x).toBe(0);
+    expect(camera.target.y).toBe(0);
+    expect(camera.target.z).toBe(0);
+    expect(camera.alpha).toBe(-Math.PI / 2);
+    expect(camera.beta).toBe(1.08);
+    expect(camera.radius).toBe(18);
+    expect(camera.inertialAlphaOffset).toBe(0);
+    expect(camera.inertialBetaOffset).toBe(0);
+    expect(camera.inertialRadiusOffset).toBe(0);
+    expect(camera.inertialPanningX).toBe(0);
+    expect(camera.inertialPanningY).toBe(0);
+  });
   it("keeps the depth range tight enough to distinguish the road from terrain", () => {
     const camera = createRouteCamera();
     camera.radius = 20;
@@ -107,11 +135,11 @@ describe("route camera controls", () => {
 
   it("centers and fits route bounds with viewport padding", () => {
     const camera = createRouteCamera();
-    const canvas = createCanvas(0, 0, 800, 600);
+    const viewport = createViewport(800, 600);
     camera.inertialRadiusOffset = 2;
     camera.inertialPanningX = 1;
 
-    expect(fitCameraToBounds(camera, canvas, {
+    expect(fitCameraToBounds(camera, viewport, {
       minX: -10,
       maxX: 10,
       minY: -2,
@@ -130,15 +158,15 @@ describe("route camera controls", () => {
 
   it("fits to the viewport aspect ratio and refits a new route", () => {
     const camera = createRouteCamera();
-    const landscapeCanvas = createCanvas(0, 0, 800, 600);
-    const portraitCanvas = createCanvas(0, 0, 300, 600);
+    const landscapeViewport = createViewport(800, 600);
+    const portraitViewport = createViewport(300, 600);
     const bounds = { minX: -10, maxX: 10, minY: -2, maxY: 2, minZ: -1, maxZ: 1 };
 
-    fitCameraToBounds(camera, landscapeCanvas, bounds);
+    fitCameraToBounds(camera, landscapeViewport, bounds);
     const landscapeRadius = camera.radius;
-    fitCameraToBounds(camera, portraitCanvas, bounds);
+    fitCameraToBounds(camera, portraitViewport, bounds);
     const portraitRadius = camera.radius;
-    fitCameraToBounds(camera, landscapeCanvas, {
+    fitCameraToBounds(camera, landscapeViewport, {
       minX: 18,
       maxX: 22,
       minY: 6,
