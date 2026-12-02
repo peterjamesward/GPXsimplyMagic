@@ -232,6 +232,14 @@ describe("Elm-style application state", () => {
       { type: "SetRidePaused", paused: true },
       { type: "SetRideDistance", distanceMeters: selected.model.playback.distanceMeters },
     ]);
+
+    const refreshed = updateApp(selected.model, {
+      type: "RouteAnalysisUpdated",
+      requestId: selected.model.trackRequestId,
+      analysis: Object.freeze({ ...routeAnalysis, recommendations: Object.freeze([]) }),
+    });
+    expect(refreshed.model.selectedAnalysisRecommendationId).toBeNull();
+    expect(refreshed.model.selectedAnalysisSectionId).toBeNull();
   });
 
   it("pauses on every first activation, including after speed changes and resume", () => {

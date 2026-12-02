@@ -4,10 +4,12 @@ import { createLandUseSpatialIndex } from "./openStreetMap";
 import type { TrackMeshData, TrackRoutePoint } from "./trackGeometry";
 import { createTrackMeshData } from "./trackGeometry";
 import {
+  applyTrackSectionCorrection,
   createRoadSpatialIndex,
   type TrackSectionCorrection,
   type TrackSectionCorrectionOption,
 } from "./trackSmoothing";
+import { defaultSpiralFitParameters, type SpiralFitParameters } from "./trackSpiralFit";
 
 export type RouteAnalysisStatus = "loading" | "available" | "unavailable";
 export type RouteElevationStatus = "not-loaded" | "view-only" | "route-loading" | "route-loaded" | "route-unavailable";
@@ -95,6 +97,8 @@ export type RouteAnalysisContext = Readonly<{
   elevationStatus?: RouteElevationStatus;
   elevationAt?: (latitude: number, longitude: number) => number | null;
   elevationSource?: string | null;
+  spiralFitParameters?: SpiralFitParameters;
+  appliedCorrectionIds?: readonly string[];
 }>;
 
 type LocalPosition = Readonly<{ x: number; z: number; altitudeMeters: number }>;
@@ -661,7 +665,21 @@ export const analyzeRoute = (track: Track, context: RouteAnalysisContext = {}): 
     roadSignals,
     elevationSamples?.signals ?? [],
     mapStatus,
-  );
+  ).filter((recommendation) => {
+    if (context.appliedCorrectionIds?.includes(recommendation.id) === true) return true;
+    const correction = getRecommendationCorrection(recommendation);
+    if (correction === null) return false;
+    try {
+      const correctedTrack = applyTrackSectionCorrection(track, correction, {
+        projection: geometry.projection,
+        roads,
+        ...(context.elevationAt === undefined ? {} : { elevationAt: context.elevationAt }),
+      }, context.spiralFitParameters ?? defaultSpiralFitParameters);
+      return correctedTrack !== track;
+    } catch {
+      return false;
+    }
+  });
 
   return Object.freeze({
     sourceDescription,

@@ -290,11 +290,21 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         { type: "SetRideDistance", distanceMeters: 0 },
       ]);
     }
-    case "RouteAnalysisUpdated":
+    case "RouteAnalysisUpdated": {
       if (message.requestId !== model.trackRequestId || model.track === null) {
         return unchanged(model);
       }
-      return updated({ ...model, routeAnalysis: message.analysis });
+      const selectedRecommendationAvailable = model.selectedAnalysisRecommendationId === null ||
+        message.analysis.recommendations.some(({ id }) => id === model.selectedAnalysisRecommendationId);
+      return updated({
+        ...model,
+        routeAnalysis: message.analysis,
+        ...(selectedRecommendationAvailable ? {} : {
+          selectedAnalysisRecommendationId: null,
+          selectedAnalysisSectionId: null,
+        }),
+      });
+    }
     case "AnalysisSectionSelected":
       if (message.sectionId !== null &&
         !model.routeAnalysis?.sections.some(({ id }) => id === message.sectionId) &&

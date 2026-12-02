@@ -196,6 +196,7 @@ let demSmoothingUnavailable = false;
 let synchronizeRideFrameLoop = (): void => {};
 let resetRideFrameLoopClock = (): void => {};
 let synchronizeAnalysisOverlays = (): void => {};
+let reanalyzeCurrentRoute = (): void => {};
 let analysisOverlayRevision = 0;
 
 const renderAppView = (model: AppModel, message?: AppMessage): void => {
@@ -744,9 +745,14 @@ const initializeViewer = async (): Promise<void> => {
             elevationStatus: analysisElevationStatus,
             elevationAt: bestTerrainDem?.elevationAt,
             elevationSource: bestTerrainDem === null ? null : getTerrainElevationSourceLabel(bestTerrainDem),
+            spiralFitParameters: model().spiralFitParameters,
+            appliedCorrectionIds: model().routeSectionCorrections
+              .filter(({ strengthPercent }) => strengthPercent > 0)
+              .map(({ id }) => id),
           }),
         });
       };
+      reanalyzeCurrentRoute = refreshRouteAnalysis;
       let geometry = baseGeometry;
       let routeConstraintIndex = createRouteConstraintIndex(geometry.routePoints);
       let gradientCurtain = createGradientCurtainMeshData(geometry);
@@ -1355,6 +1361,7 @@ const initializeViewer = async (): Promise<void> => {
         parameter,
         value: Number(input.value),
       }));
+      input.addEventListener("change", () => reanalyzeCurrentRoute());
     });
     downloadTrackButton.addEventListener("click", () => dispatch({ type: "DownloadTrackRequested" }));
     viewer.addEventListener("dragover", (event: DragEvent) => {

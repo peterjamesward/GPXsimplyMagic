@@ -139,6 +139,25 @@ describe("actionable route analysis", () => {
     )).toBe(false);
   });
 
+  it("does not offer curve fits that cannot satisfy the configured constraints", () => {
+    const track = parseGpx(knoxvilleFixture);
+    const geometry = createTrackMeshData(track.points);
+    const analysis = analyzeRoute(track, { geometry });
+    const unavailable = analysis.recommendations
+      .filter(({ option }) => option === "fitStraightsAndSpirals")
+      .find((recommendation) => {
+        const correction = getRecommendationCorrection(recommendation);
+        if (correction === null) return true;
+        try {
+          return applyTrackSectionCorrection(track, correction, { projection: geometry.projection }) === track;
+        } catch {
+          return true;
+        }
+      });
+
+    expect(unavailable).toBeUndefined();
+  });
+
   it("recommends the focused hairpin sequence on a steep climb when matching roads are available", () => {
     const track = parseGpx(lacetsFixture);
     const geometry = createTrackMeshData(track.points);
@@ -170,6 +189,7 @@ describe("actionable route analysis", () => {
       name: "Urban test",
       points: Object.freeze([
         Object.freeze({ latitude: 0, longitude: 0, elevationMeters: 10 }),
+        Object.freeze({ latitude: 0, longitude: 0.0025, elevationMeters: 10 }),
         Object.freeze({ latitude: 0, longitude: 0.005, elevationMeters: 10 }),
       ]),
     });
@@ -217,6 +237,7 @@ describe("actionable route analysis", () => {
       name: "Elevation test",
       points: Object.freeze([
         Object.freeze({ latitude: 51, longitude: 0, elevationMeters: 10 }),
+        Object.freeze({ latitude: 51, longitude: 0.005, elevationMeters: 15 }),
         Object.freeze({ latitude: 51, longitude: 0.01, elevationMeters: 20 }),
       ]),
     });
