@@ -234,6 +234,28 @@ describe("Elm-style application state", () => {
     expect(viewApp(applied.model).trackSmoothingOptions.smoothGradient).toBe(true);
   });
 
+  it("toggles the Route white-road display through app state and renderer effects", () => {
+    const initial = createAppModel();
+    expect(viewApp(initial).roadSurfaceWhite).toBe(false);
+
+    const enabled = updateApp(initial, { type: "SetRoadSurfaceWhite", white: true });
+    expect(enabled.model.roadSurfaceWhite).toBe(true);
+    expect(viewApp(enabled.model).roadSurfaceWhite).toBe(true);
+    expect(enabled.effects).toEqual([{ type: "SetRoadSurfaceWhite", white: true }]);
+
+    const unchanged = updateApp(enabled.model, { type: "SetRoadSurfaceWhite", white: true });
+    expect(unchanged.model).toBe(enabled.model);
+    expect(unchanged.effects).toEqual([]);
+
+    const loaded = updateApp(enabled.model, {
+      type: "TrackParsed",
+      requestId: enabled.model.trackRequestId,
+      track,
+      fileName: file.name,
+    });
+    expect(viewApp(loaded.model).roadSurfaceWhite).toBe(true);
+  });
+
   it("dispatches triangle-area simplification as a smoothing option", () => {
     const loaded = loadTrack();
     const enabled = updateApp(loaded.model, {

@@ -14,6 +14,7 @@ export type AppView = Readonly<{
   emptyStateHidden: boolean;
   isDraggingFile: boolean;
   terrainVisible: boolean;
+  roadSurfaceWhite: boolean;
   anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
   spiralFitParameters: SpiralFitParameters;
@@ -67,6 +68,7 @@ export const viewApp = (model: AppModel): AppView => {
     emptyStateHidden: isRouteLoaded,
     isDraggingFile: model.isDraggingFile,
     terrainVisible: model.terrainVisible,
+    roadSurfaceWhite: model.roadSurfaceWhite,
     anomalousPointCount: model.anomalousPointCount,
     trackSmoothingOptions: model.trackSmoothingOptions,
     spiralFitParameters: model.spiralFitParameters,

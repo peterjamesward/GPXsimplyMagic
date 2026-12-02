@@ -77,6 +77,8 @@ const showRideViewButton = document.querySelector<HTMLButtonElement>("#show-ride
 const rideCanvas = document.querySelector<HTMLCanvasElement>("#ride-canvas");
 const terrainControl = document.querySelector<HTMLElement>("#terrain-control");
 const terrainVisibilityToggle = document.querySelector<HTMLInputElement>("#show-terrain");
+const roadSurfaceControl = document.querySelector<HTMLElement>("#road-surface-control");
+const whiteRoadSurfaceToggle = document.querySelector<HTMLInputElement>("#white-road-surface");
 const rideControls = document.querySelector<HTMLElement>("#ride-controls");
 const rideRewindButton = document.querySelector<HTMLButtonElement>("#ride-rewind");
 const ridePlayButton = document.querySelector<HTMLButtonElement>("#ride-play");
@@ -113,6 +115,8 @@ if (
   rideCanvas === null ||
   terrainControl === null ||
   terrainVisibilityToggle === null ||
+  roadSurfaceControl === null ||
+  whiteRoadSurfaceToggle === null ||
   rideControls === null ||
   rideRewindButton === null ||
   ridePlayButton === null ||
@@ -185,11 +189,13 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   terrainViewPanel.inert = view.mapPanelHidden;
   routeViewPanel.classList.toggle("is-riding", isRideActive);
   terrainControl.hidden = view.terrainControlHidden;
+  roadSurfaceControl.hidden = view.terrainControlHidden;
   rideControls.hidden = view.rideControlsHidden;
   viewerRouteTitle.textContent = view.routeTitle;
   emptyState.hidden = view.emptyStateHidden;
   viewer.classList.toggle("is-dragging", view.isDraggingFile);
   terrainVisibilityToggle.checked = view.terrainVisible;
+  whiteRoadSurfaceToggle.checked = view.roadSurfaceWhite;
   trackSmoothingControls.forEach((control) => {
     const option = control.dataset.smoothingOption as TrackSmoothingOption | undefined;
     if (option === undefined) return;
@@ -506,6 +512,9 @@ const initializeViewer = async (): Promise<void> => {
     let terrainLoadInProgress = false;
     terrainVisibilityToggle.addEventListener("change", () => {
       dispatch({ type: "SetTerrainVisibility", visible: terrainVisibilityToggle.checked });
+    });
+    whiteRoadSurfaceToggle.addEventListener("change", () => {
+      dispatch({ type: "SetRoadSurfaceWhite", white: whiteRoadSurfaceToggle.checked });
     });
 
     const renderTrack = (track: Track): void => {
@@ -963,6 +972,9 @@ const initializeViewer = async (): Promise<void> => {
           break;
         case "SetTerrainVisibility":
           routeRenderer.setTerrainVisible(effect.visible);
+          break;
+        case "SetRoadSurfaceWhite":
+          routeRenderer.setRoadSurfaceWhite(effect.white);
           break;
         case "SetRidePaused":
           rideRenderer?.setPlaybackPaused(effect.paused);

@@ -12,6 +12,7 @@ export type RouteRenderer = Readonly<{
   setRoute: (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart) => void;
   setLandscape: (terrain: TerrainMeshData, scenery: TerrainSceneryData) => void;
   setTerrainVisible: (visible: boolean) => void;
+  setRoadSurfaceWhite: (white: boolean) => void;
   setActive: (active: boolean) => void;
   getPointerRay: (clientX: number, clientY: number) => TrackRay | null;
   pickRoad: (ray: TrackRay) => Readonly<{ x: number; y: number; z: number }> | null;
@@ -119,6 +120,9 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   let viewportHeight = 0;
   let stylizedAssets: StylizedVegetationAssets | null = null;
   let terrainVisible = true;
+  let roadSurfaceWhite = false;
+  let roadSurfaceMaterial: THREE.MeshStandardMaterial | null = null;
+  let roadMarkingsMaterial: THREE.MeshStandardMaterial | null = null;
   let currentLandscape: Readonly<{ terrain: TerrainMeshData; scenery: TerrainSceneryData }> | null = null;
 
   const resize = (): void => {
@@ -165,15 +169,26 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   const setRoute = (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart): void => {
     if (routeGroup !== null) scene.remove(routeGroup);
     disposeGroup(routeGroup);
+    roadSurfaceMaterial = null;
+    roadMarkingsMaterial = null;
     routeGroup = new THREE.Group();
     routeGroup.name = "gpx-route";
-    routeGroup.add(createMesh(geometry.topSurface, "gpx-road-surface", roadSurfaceColor, {
-      emissive: "#080a0b",
+    const roadSurfaceMesh = createMesh(geometry.topSurface, "gpx-road-surface", roadSurfaceWhite ? "#ffffff" : roadSurfaceColor, {
+      emissive: roadSurfaceWhite ? "#303030" : "#080a0b",
       roughness: 0.86,
       side: THREE.FrontSide,
-    }));
+    });
+    roadSurfaceMaterial = roadSurfaceMesh.material as THREE.MeshStandardMaterial;
+    routeGroup.add(roadSurfaceMesh);
     if (roadMarkings.indices.length > 0) {
-      routeGroup.add(createMesh(roadMarkings, "gpx-road-markings", "#ffffff", { emissive: "#f4f1dc", roughness: 0.7 }));
+      const roadMarkingsMesh = createMesh(
+        roadMarkings,
+        "gpx-road-markings",
+        roadSurfaceWhite ? roadSurfaceColor : "#ffffff",
+        { emissive: roadSurfaceWhite ? "#17191a" : "#f4f1dc", roughness: 0.7 },
+      );
+      roadMarkingsMaterial = roadMarkingsMesh.material as THREE.MeshStandardMaterial;
+      routeGroup.add(roadMarkingsMesh);
     }
     scene.add(routeGroup);
 
@@ -252,6 +267,17 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       terrainVisible = visible;
       if (landscapeGroup !== null) landscapeGroup.visible = visible;
       if (curtainMesh !== null) curtainMesh.visible = !visible;
+    },
+    setRoadSurfaceWhite: (white: boolean): void => {
+      roadSurfaceWhite = white;
+      if (roadSurfaceMaterial !== null) {
+        roadSurfaceMaterial.color.set(white ? "#ffffff" : roadSurfaceColor);
+        roadSurfaceMaterial.emissive.set(white ? "#303030" : "#080a0b");
+      }
+      if (roadMarkingsMaterial !== null) {
+        roadMarkingsMaterial.color.set(white ? roadSurfaceColor : "#ffffff");
+        roadMarkingsMaterial.emissive.set(white ? "#17191a" : "#f4f1dc");
+      }
     },
     setActive: (isActive: boolean): void => {
       active = isActive;

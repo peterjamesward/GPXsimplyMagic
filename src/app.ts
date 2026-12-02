@@ -43,6 +43,7 @@ export type AppModel = Readonly<{
   isLoadingTrack: boolean;
   trackRequestId: number;
   terrainVisible: boolean;
+  roadSurfaceWhite: boolean;
   isDraggingFile: boolean;
   playback: RidePlaybackState;
   temporaryRideStartLocation: RideStartLocation | null;
@@ -65,6 +66,7 @@ export type AppMessage =
   | Readonly<{ type: "TrackRenderFailed"; requestId: number; message: string }>
   | Readonly<{ type: "SelectView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
+  | Readonly<{ type: "SetRoadSurfaceWhite"; white: boolean }>
   | Readonly<{ type: "RideActionActivated" }>
   | Readonly<{ type: "RideSpeedChanged"; speedKilometersPerHour: number }>
   | Readonly<{ type: "RideSeekChanged"; progress: number }>
@@ -83,6 +85,7 @@ export type AppEffect =
   | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
   | Readonly<{ type: "ActivateView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
+  | Readonly<{ type: "SetRoadSurfaceWhite"; white: boolean }>
   | Readonly<{ type: "SetRidePaused"; paused: boolean }>
   | Readonly<{ type: "SetRideDistance"; distanceMeters: number }>
   | Readonly<{ type: "UpdateTerrainForZoom" }>
@@ -107,6 +110,7 @@ export const createAppModel = (terrainVisible = true): AppModel => Object.freeze
   isLoadingTrack: false,
   trackRequestId: 0,
   terrainVisible,
+  roadSurfaceWhite: false,
   isDraggingFile: false,
   playback: createRidePlaybackState(),
   temporaryRideStartLocation: null,
@@ -376,6 +380,13 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       }
       return updated({ ...model, terrainVisible: message.visible }, [
         { type: "SetTerrainVisibility", visible: message.visible },
+      ]);
+    case "SetRoadSurfaceWhite":
+      if (message.white === model.roadSurfaceWhite) {
+        return unchanged(model);
+      }
+      return updated({ ...model, roadSurfaceWhite: message.white }, [
+        { type: "SetRoadSurfaceWhite", white: message.white },
       ]);
     case "RideActionActivated": {
       if (model.track === null) {

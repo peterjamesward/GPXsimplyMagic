@@ -29,7 +29,7 @@
           <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
           <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
           <div class="smoothing-options">
-            <label class="smoothing-option" for="smooth-obvious-anomalies">
+            <label class="smoothing-option" for="smooth-obvious-anomalies" hidden>
               <input id="smooth-obvious-anomalies" type="checkbox" data-smoothing-option="removeAnomalies" disabled />
               <span class="smoothing-option-copy"><strong>Remove obvious anomalies</strong><small>Remove backtracking points over 120°</small></span>
               <span id="smooth-obvious-anomalies-help" class="smoothing-help" tabindex="0" role="img" aria-label="Information about obvious anomalies" title="The detected count appears here after loading a route. Removes points with direction changes over 120 degrees before other course corrections.">i</span>
@@ -39,7 +39,7 @@
               <span class="smoothing-option-copy"><strong>Shape-preserving prune</strong><small>Remove the least significant points · up to 5%</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about triangle-area simplification" title="Ranks each point by the 3D area of the triangle formed with its adjacent points. Removes the smallest-area candidates first, in one pass, without removing adjacent points; at most 5% of the current route is removed.">i</span>
             </label>
-            <label class="smoothing-option" for="smooth-minimum-point-spacing">
+            <label class="smoothing-option" for="smooth-minimum-point-spacing" hidden>
               <input id="smooth-minimum-point-spacing" type="checkbox" data-smoothing-option="minimumPointSpacing" disabled />
               <span class="smoothing-option-copy"><strong>Minimum point spacing</strong><small>Keep route point gaps under 10 m</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about minimum point spacing" title="Add new points as required so that there is never more than 10m spacing.">i</span>
@@ -51,10 +51,10 @@
             </label>
             <label class="smoothing-option" for="smooth-dem-elevations">
               <input id="smooth-dem-elevations" type="checkbox" data-smoothing-option="useDemElevations" disabled />
-              <span class="smoothing-option-copy"><strong>Use digital height data</strong><small>Interpolate gaps along the route</small></span>
+              <span class="smoothing-option-copy"><strong>Use digital height data</strong><small>LiDAR where available, then Terrarium</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about digital height data" title="Uses LiDAR elevation data where available, then AWS Terrarium as fallback. Short data gaps are interpolated; uncovered endpoints and large gaps keep their GPX heights.">i</span>
             </label>
-            <label class="smoothing-option" for="smooth-turn-radius">
+            <label class="smoothing-option" for="smooth-turn-radius" hidden>
               <input id="smooth-turn-radius" type="checkbox" data-smoothing-option="minimumTurnRadius" disabled />
               <span class="smoothing-option-copy"><strong>Round tight turns</strong><small>Add points for a 3 m minimum radius</small></span>
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about turn smoothing" title="Replaces sharp corners with inserted points on a smoother arc. The arc can use up to one third of each adjoining segment; corners without enough room for a 3 metre radius are left unchanged.">i</span>
@@ -100,6 +100,10 @@
                   <label id="terrain-control" class="terrain-control">
                     <input id="show-terrain" type="checkbox" role="switch" aria-label="Show procedural terrain" checked />
                     <span>Procedural terrain</span>
+                  </label>
+                  <label id="road-surface-control" class="terrain-control road-surface-control">
+                    <input id="white-road-surface" type="checkbox" role="switch" aria-label="Show road surface in white" />
+                    <span>White road surface</span>
                   </label>
                   <div id="elevation-source" class="elevation-source" role="status" aria-live="polite">Elevation: load a route</div>
                   <div id="engine-error" class="engine-error" hidden></div>
