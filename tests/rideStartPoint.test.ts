@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getTrackSegmentDistanceMeters, type TrackPoint } from "../src/gpx";
-import { getTrackDistanceAtLocation } from "../src/rideStartPoint";
+import { getTrackDistanceAtLocation, getTrackLocationAtDistance } from "../src/rideStartPoint";
 
 const point = (latitude: number, longitude: number): TrackPoint => Object.freeze({
   latitude,
@@ -9,6 +9,25 @@ const point = (latitude: number, longitude: number): TrackPoint => Object.freeze
 });
 
 describe("geographic Ride start location", () => {
+  it("interpolates a location at a route distance", () => {
+    const route = [point(51, 0), point(51, 0.002)];
+    const segmentLength = getTrackSegmentDistanceMeters(route[0], route[1]);
+
+    const location = getTrackLocationAtDistance(route, segmentLength / 4);
+
+    expect(location?.latitude).toBe(51);
+    expect(location?.longitude).toBeCloseTo(0.0005, 6);
+  });
+
+  it("interpolates through the short longitude path across the International Date Line", () => {
+    const route = [point(0, 179.999), point(0, -179.999)];
+    const segmentLength = getTrackSegmentDistanceMeters(route[0], route[1]);
+
+    const location = getTrackLocationAtDistance(route, segmentLength / 2);
+
+    expect(location?.longitude).toBeCloseTo(-180, 6);
+  });
+
   it("maps a location to the nearest point along a changed route segment", () => {
     const route = [point(51, 0), point(51, 0.002)];
     const location = { latitude: 51, longitude: 0.0005 };

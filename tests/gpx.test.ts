@@ -31,6 +31,15 @@ describe("parseGpx", () => {
     expect(track.points.map((point) => point.elevationMeters)).toEqual([0, 0]);
   });
 
+  it("counts timestamped points without requiring every point to have a timestamp", () => {
+    const track = parseGpx(`<gpx><trk><trkseg>
+      <trkpt lat="1" lon="2"><time>2026-01-01T10:00:00Z</time></trkpt>
+      <trkpt lat="1.01" lon="2.01"/>
+    </trkseg></trk></gpx>`);
+
+    expect(track.timestampedPointCount).toBe(1);
+  });
+
   it.each([
     ["empty input", "", "empty"],
     ["malformed XML", "<gpx><trk>", "valid GPX XML"],

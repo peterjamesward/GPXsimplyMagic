@@ -24,11 +24,11 @@
       <main class="workspace">
         <p id="status-message" class="visually-hidden" role="status" aria-live="polite">Ready when you are — open a GPX route.</p>
         <aside id="track-smoothing-panel" class="track-smoothing-panel" aria-labelledby="track-smoothing-title">
-          <h2 id="track-smoothing-title">Course smoothing</h2>
-          <p class="smoothing-intro">Choose any combination. Each change rebuilds every view from the original GPX.</p>
+          <h2 id="track-smoothing-title">Course corrections</h2>
+          <p class="smoothing-intro" hidden>Choose any combination. Each change rebuilds every view from the original GPX.</p>
           <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
           <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
-          <div class="smoothing-options">
+          <div class="smoothing-options" hidden>
             <label class="smoothing-option" for="smooth-obvious-anomalies" hidden>
               <input id="smooth-obvious-anomalies" type="checkbox" data-smoothing-option="removeAnomalies" disabled />
               <span class="smoothing-option-copy"><strong>Remove obvious anomalies</strong><small>Remove backtracking points over 120°</small></span>
@@ -80,7 +80,13 @@
               <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about gradient smoothing" title="Adds points around grade changes to distribute the transition over up to one third of each adjoining segment, instead of changing slope abruptly at one point.">i</span>
             </label>
           </div>
-          <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Load a GPX route to enable course corrections.</p>
+          <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite" hidden>Load a GPX route to enable course corrections.</p>
+          <section class="route-analysis-panel" aria-labelledby="route-analysis-title">
+            <h3 id="route-analysis-title">Actionable route analysis</h3>
+            <div id="route-analysis" aria-live="polite">
+              <p>Load a GPX route to analyze its source, road context, and notable sections.</p>
+            </div>
+          </section>
           <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
         </aside>
         <section class="viewer-panel" aria-label="Route, terrain, first-person ride, and elevation profile views">
@@ -106,6 +112,7 @@
                     <span>White road surface</span>
                   </label>
                   <div id="elevation-source" class="elevation-source" role="status" aria-live="polite">Elevation: load a route</div>
+                  <div id="analysis-selection-label" class="analysis-selection-label" hidden></div>
                   <div id="engine-error" class="engine-error" hidden></div>
                   <div class="data-attribution">
                     <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">Land cover and buildings © OpenStreetMap contributors</a>
@@ -117,7 +124,7 @@
                   <div id="ride-controls" class="ride-controls" hidden>
                     <button id="ride-rewind" class="ride-rewind" type="button" title="Rewind and play from the selected start point" aria-label="Rewind and play from the temporary start point" disabled>↶ Rewind</button>
                     <button id="ride-play" type="button" aria-pressed="false" aria-describedby="ride-readout" disabled>Start ride</button>
-                    <label class="ride-seek" for="ride-progress"><span class="visually-hidden">Ride position along route</span><input id="ride-progress" type="range" min="0" max="1000" value="0" disabled /></label>
+                    <label class="ride-seek" for="ride-progress"><span class="visually-hidden">Ride position along route</span><span id="ride-analysis-range" class="ride-analysis-range" aria-hidden="true" hidden></span><input id="ride-progress" type="range" min="0" max="1000" value="0" disabled /></label>
                     <label class="ride-speed-label" for="ride-speed">Speed
                       <select id="ride-speed" disabled>
                         <option value="15">15 km/h</option>

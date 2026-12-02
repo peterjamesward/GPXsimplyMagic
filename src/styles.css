@@ -124,6 +124,7 @@ button, input { font: inherit; }
 .track-smoothing-panel h2 { margin: 0; color: #e4ece7; font-family: Manrope, sans-serif; font-size: 19.5px; font-weight: 650; }
 .smoothing-intro { margin: 6px 0 10px; color: #91a29c; font-size: 14px; line-height: 1.35; }
 .smoothing-options { display: flex; flex-direction: column; gap: 6px; }
+.smoothing-options[hidden], .track-smoothing-status[hidden] { display: none; }
 .smoothing-option { position: relative; min-width: 0; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .smoothing-option[hidden] { display: none; }
 .smoothing-option input { width: 15px; height: 15px; margin: 1px 0 0; flex: 0 0 auto; accent-color: var(--accent); }
@@ -149,6 +150,35 @@ button, input { font: inherit; }
 .download-track { width: 100%; min-height: 36px; margin-top: 8px; padding: 0 15px; border: 1px solid rgba(118, 221, 189, 0.45); border-radius: 7px; background: #76ddbd; color: #12211d; font-size: 12px; font-weight: 700; cursor: pointer; }
 .download-track:disabled { opacity: 0.5; cursor: not-allowed; }
 .download-track:not(:disabled):hover { background: #95ebd0; }
+.route-analysis-panel { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(174, 206, 193, 0.12); }
+.route-analysis-panel h3 { margin: 0 0 7px; color: #dce7e1; font-size: 16px; font-weight: 650; }
+#route-analysis p { margin: 5px 0; color: #aab8b2; font-size: 13px; line-height: 1.4; }
+#route-analysis .route-analysis-summary { color: #e4ece7; font-size: 14px; font-weight: 650; }
+#route-analysis .route-analysis-caveat { color: #c4b995; }
+.route-analysis-recommendations, .route-analysis-sections ul { margin: 7px 0 0; padding: 0; list-style: none; }
+.route-analysis-recommendation { margin: 8px 0; padding: 8px; border: 1px solid rgba(174, 206, 193, 0.16); border-radius: 6px; background: rgba(11, 17, 18, 0.24); }
+.route-analysis-recommendation.is-selected { border-color: rgba(70, 242, 213, 0.8); background: rgba(70, 242, 213, 0.1); box-shadow: inset 3px 0 #46f2d5; }
+.route-analysis-item { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.route-analysis-item h4 { margin: 0; color: #e4ece7; font-size: 14px; font-weight: 650; line-height: 1.35; }
+.route-analysis-item p { margin: 4px 0 !important; }
+.route-analysis-item .route-analysis-range { color: #91a99d; font-size: 11px; font-variant-numeric: tabular-nums; }
+.route-analysis-item .route-analysis-reason { color: #d7e4dc; font-weight: 600; }
+.route-analysis-item:hover h4, .route-analysis-section:hover { color: #fff; }
+.route-analysis-item:focus-visible, .route-analysis-section:focus-visible { outline: 2px solid #76ddbd; outline-offset: 2px; }
+.route-analysis-action { min-height: 38px; padding: 4px 9px; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; border: 1px solid rgba(118, 221, 189, 0.4); border-radius: 5px; background: #263a34; color: #b6eedb; font-size: 12px; cursor: pointer; touch-action: none; user-select: none; }
+.route-analysis-action[hidden] { display: none; }
+.route-analysis-action-hint { margin-top: 2px; color: #9ebbb0; font-size: 10px; line-height: 1.1; }
+.route-analysis-adjustment { min-height: 38px; display: flex; align-items: center; gap: 9px; }
+.route-analysis-adjustment[hidden] { display: none; }
+.route-analysis-adjustment input { width: min(220px, 100%); min-width: 100px; accent-color: #76ddbd; cursor: ew-resize; touch-action: none; }
+.route-analysis-adjustment-value { min-width: 36px; color: #d7eee4; font-size: 12px; font-variant-numeric: tabular-nums; }
+.route-analysis-action:disabled { opacity: 0.55; cursor: default; }
+.route-analysis-sections { margin-top: 7px; color: #bdcbc4; font-size: 13px; }
+.route-analysis-sections summary { cursor: pointer; }
+.route-analysis-sections li { margin: 6px 0; color: #aab8b2; line-height: 1.4; }
+.route-analysis-section { width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+.analysis-selection-label { position: absolute; z-index: 5; top: 72px; left: 50%; max-width: calc(100% - 24px); padding: 7px 11px; border: 1px solid rgba(255, 241, 106, 0.55); border-radius: 6px; background: rgba(26, 31, 25, 0.88); color: #fff7b2; font-size: 12px; font-weight: 650; text-align: center; transform: translateX(-50%); pointer-events: none; }
+.analysis-selection-label[hidden] { display: none; }
 @keyframes smoothing-spin { to { transform: rotate(360deg); } }
 .viewer-panel { min-width: 0; min-height: 0; display: flex; flex: 1; flex-direction: column; }
 .viewer-toolbar { z-index: 2; min-height: 28px; display: flex; justify-content: space-between; align-items: flex-end; }
@@ -166,8 +196,10 @@ button, input { font: inherit; }
 .ride-rewind { flex: 0 0 auto; min-height: 31px; padding: 0 9px; border: 1px solid rgba(226, 239, 233, 0.25); border-radius: 6px; background: rgba(226, 239, 233, 0.09); color: #eef4f0; font-size: 11px; cursor: pointer; }
 #ride-play { flex: 0 0 auto; min-height: 31px; padding: 0 12px; border: 1px solid rgba(118, 221, 189, 0.45); border-radius: 6px; background: #76ddbd; color: #12211d; font-size: 11px; font-weight: 700; cursor: pointer; }
 #ride-play:disabled, .ride-rewind:disabled, #ride-speed:disabled, #ride-progress:disabled { opacity: 0.5; cursor: not-allowed; }
-.ride-seek { min-width: 90px; display: flex; flex: 1; align-items: center; }
-#ride-progress { width: 100%; accent-color: #76ddbd; cursor: pointer; }
+.ride-seek { position: relative; min-width: 90px; display: flex; flex: 1; align-items: center; }
+#ride-progress { position: relative; z-index: 1; width: 100%; accent-color: #76ddbd; cursor: pointer; }
+.ride-analysis-range { position: absolute; z-index: 0; right: 0; bottom: 1px; left: var(--section-start); width: var(--section-width); height: 4px; border-radius: 4px; background: #fff16a; box-shadow: 0 0 5px rgba(255, 241, 106, 0.6); pointer-events: none; }
+.ride-analysis-range[hidden] { display: none; }
 .ride-speed-label { display: flex; align-items: center; gap: 6px; color: #bdcbc4; font-size: 10px; white-space: nowrap; }
 #ride-speed { padding: 5px 6px; border: 1px solid rgba(226, 239, 233, 0.18); border-radius: 5px; background: #202b2a; color: #edf4ef; font-size: 10px; }
 .ride-readout { min-width: 68px; color: #d3e2da; font-family: "DM Mono", monospace; font-size: 10px; text-align: right; white-space: nowrap; }

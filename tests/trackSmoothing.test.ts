@@ -3,12 +3,18 @@ import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "../s
 import { createTrackMeshData } from "../src/trackGeometry";
 import {
   alignTrackPointsToRoads,
+  alignTrackPointsToContinuousRoads,
+  applyTrackSectionCorrection,
+  applyTrackSectionCorrections,
   applyDemElevations,
   defaultTrackSmoothingOptions,
+  createRoadSpatialIndex,
+  createTrackSectionCorrectionProcessor,
   enforceMinimumPointSpacing,
   enforceMinimumTurnRadius,
   getObviousAnomalyCount,
   getTrackPointTurnRadiusMeters,
+  smoothHairpinTrack,
   removeObviousAnomalies,
   removeSmallestAreaPoints,
   smoothTrack,
@@ -20,7 +26,134 @@ const createTrack = (points: readonly TrackPoint[]): Track => Object.freeze({
   points: Object.freeze(points.map((point) => Object.freeze(point))),
 });
 
+const makeRoad = (
+  points: readonly Readonly<{ x: number; z: number }>[],
+) => Object.freeze({
+  points: Object.freeze([...points]),
+  highway: "residential",
+  surface: "asphalt",
+  bridge: false,
+  tunnel: false,
+  bounds: Object.freeze(points.reduce((bounds, point) => ({
+    minX: Math.min(bounds.minX, point.x),
+    maxX: Math.max(bounds.maxX, point.x),
+    minZ: Math.min(bounds.minZ, point.z),
+    maxZ: Math.max(bounds.maxZ, point.z),
+  }), {
+    minX: Number.POSITIVE_INFINITY,
+    maxX: Number.NEGATIVE_INFINITY,
+    minZ: Number.POSITIVE_INFINITY,
+    maxZ: Number.NEGATIVE_INFINITY,
+  })),
+});
+
+const createHairpinTrack = (): Track => {
+  const positions: { x: number; z: number }[] = [];
+  const append = (x: number, z: number): void => {
+    const previous = positions.at(-1);
+    if (previous === undefined || Math.hypot(previous.x - x, previous.z - z) > 1e-6) positions.push({ x, z });
+  };
+  for (let z = 0; z <= 60; z += 15) append(0, z);
+  for (let index = 1; index <= 8; index += 1) {
+    const angle = Math.PI - (index * Math.PI) / 8;
+    append(8 + 8 * Math.cos(angle), 60 + 8 * Math.sin(angle));
+  }
+  for (let z = 45; z >= 0; z -= 15) append(16, z);
+  for (let index = 1; index <= 8; index += 1) {
+    const angle = Math.PI + (index * Math.PI) / 8;
+    append(24 + 8 * Math.cos(angle), 8 * Math.sin(angle));
+  }
+  for (let z = 15; z <= 60; z += 15) append(32, z);
+
+  let distanceMeters = 0;
+  return createTrack(positions.map((point, index) => {
+    const previous = positions[index - 1];
+    if (previous !== undefined) distanceMeters += Math.hypot(point.x - previous.x, point.z - previous.z);
+    return {
+      latitude: point.z / 111_320,
+      longitude: -point.x / 111_320,
+      elevationMeters: 100 + distanceMeters * 0.05,
+    };
+  }));
+};
+
 describe("track smoothing", () => {
+  it("applies section corrections locally while preserving its boundary points", () => {
+    const track = createTrack(Array.from({ length: 120 }, (_value, index) => ({
+      latitude: 51,
+      longitude: index * 0.00005,
+      elevationMeters: Math.sin(index / 5),
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const correction = Object.freeze({
+      id: "0-500:simplifyByTriangleArea",
+      option: "simplifyByTriangleArea" as const,
+      sectionStartMeters: 0,
+      sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 100,
+    });
+    const corrected = applyTrackSectionCorrection(track, correction, { projection: geometry.projection });
+
+    expect(corrected.points.length).toBeLessThan(track.points.length);
+    expect(corrected.points[0]).toBe(track.points[0]);
+    expect(corrected.points.at(-1)).toBe(track.points.at(-1));
+    expect(track.points).toHaveLength(120);
+    expect(applyTrackSectionCorrections(track, [], { projection: geometry.projection })).toBe(track);
+  });
+
+  it("blends a local section between its baseline and full proposed correction", () => {
+    const track = createTrack(Array.from({ length: 60 }, (_value, index) => ({
+      latitude: 51 + Math.sin(index / 4) * 0.00001,
+      longitude: index * 0.00005,
+      elevationMeters: index < 30 ? 100 : 100 + (index - 30) * 0.2,
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const correction = Object.freeze({
+      id: "local:smoothGradient",
+      option: "smoothGradient" as const,
+      sectionStartMeters: 0,
+      sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 100,
+    });
+    const baselineCorrection = Object.freeze({ ...correction, strengthPercent: 0 });
+    const halfCorrection = Object.freeze({ ...correction, strengthPercent: 50 });
+    const full = applyTrackSectionCorrection(track, correction, { projection: geometry.projection });
+    const baseline = applyTrackSectionCorrection(track, baselineCorrection, { projection: geometry.projection });
+    const half = applyTrackSectionCorrection(track, halfCorrection, { projection: geometry.projection });
+
+    expect(baseline).toBe(track);
+    expect(full).not.toBe(track);
+    expect(half).not.toEqual(track);
+    expect(half).not.toEqual(full);
+    expect(half.points[0]).toEqual(track.points[0]);
+    expect(half.points.at(-1)).toEqual(track.points.at(-1));
+    expect(Object.isFrozen(half.points)).toBe(true);
+  });
+
+  it("reuses the full-strength proposal while the requested blend changes", () => {
+    const track = createTrack(Array.from({ length: 60 }, (_value, index) => ({
+      latitude: 51 + Math.sin(index / 4) * 0.00001,
+      longitude: index * 0.00005,
+      elevationMeters: index < 30 ? 100 : 100 + (index - 30) * 0.2,
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const correction = Object.freeze({
+      id: "local:smoothGradient",
+      option: "smoothGradient" as const,
+      sectionStartMeters: 0,
+      sectionEndMeters: geometry.routePoints.at(-1)!.distanceMeters,
+      strengthPercent: 50,
+    });
+    const process = createTrackSectionCorrectionProcessor();
+    const context = { projection: geometry.projection };
+
+    const first = process(track, [correction], context);
+    const changed = process(track, [Object.freeze({ ...correction, strengthPercent: 75 })], context);
+    const repeated = process(track, [correction], context);
+
+    expect(first).not.toBe(changed);
+    expect(repeated).toBe(first);
+  });
   it("removes a point with a direction change over 120 degrees and rechecks the new join", () => {
     const points = [
       { latitude: 0, longitude: 0, elevationMeters: 10 },
@@ -181,6 +314,8 @@ describe("track smoothing", () => {
       ]),
       highway: "residential",
       surface: "asphalt",
+      bridge: false,
+      tunnel: false,
       bounds: Object.freeze({ minX: -20 * scale, maxX: 20 * scale, minZ: 5 * scale, maxZ: 5 * scale }),
     });
 
@@ -205,6 +340,8 @@ describe("track smoothing", () => {
       ]),
       highway: "residential",
       surface: null,
+      bridge: false,
+      tunnel: false,
       bounds: Object.freeze({
         minX: 0,
         maxX: 20 * geometry.projection.sceneUnitsPerMeter,
@@ -214,6 +351,59 @@ describe("track smoothing", () => {
     });
 
     expect(alignTrackPointsToRoads(track.points, [road], geometry.projection)).toEqual(track.points);
+  });
+
+  it("keeps a continuous road choice when nearby parallel roads alternate as the nearest match", () => {
+    const track = createTrack([0, 10, 20, 30].map((east, index) => ({
+      latitude: (index % 2 === 0 ? 0.1 : -0.1) / 111_320,
+      longitude: -east / 111_320,
+      elevationMeters: 20,
+    })));
+    const geometry = createTrackMeshData(track.points);
+    const first = geometry.routePoints[0];
+    const last = geometry.routePoints.at(-1)!;
+    const scale = geometry.projection.sceneUnitsPerMeter;
+    const roads = [1, -1].map((offset) => makeRoad([
+      Object.freeze({ x: first.x - 10 * scale, z: first.z + offset * scale }),
+      Object.freeze({ x: last.x + 10 * scale, z: last.z + offset * scale }),
+    ]));
+
+    const result = alignTrackPointsToContinuousRoads(track.points, roads, geometry.projection);
+    const alignedNorthings = result.points.map((point) =>
+      (point.latitude - geometry.projection.centerLatitude) * 111_320,
+    );
+    const originalNorthings = track.points.map((point) =>
+      (point.latitude - geometry.projection.centerLatitude) * 111_320,
+    );
+    const roadOffsets = alignedNorthings.map((northing, index) => northing - originalNorthings[index]);
+
+    expect(result.matchedPointCount).toBe(track.points.length);
+    expect(roadOffsets.every((offset) => Math.sign(offset) === Math.sign(roadOffsets[0]))).toBe(true);
+    expect(Math.max(...roadOffsets) - Math.min(...roadOffsets)).toBeLessThan(0.3);
+  });
+
+  it("densifies, centre-aligns and gently fits a hairpin within the mapped line corridor", () => {
+    const track = createHairpinTrack();
+    const geometry = createTrackMeshData(track.points);
+    const road = makeRoad(geometry.routePoints);
+    const smoothed = smoothHairpinTrack(track.points, { projection: geometry.projection, roads: [road] });
+    const roadIndex = createRoadSpatialIndex([road], geometry.projection);
+
+    expect(smoothed.length).toBeGreaterThan(track.points.length);
+    expect(smoothed[0]).toEqual(track.points[0]);
+    expect(smoothed.at(-1)).toEqual(track.points.at(-1));
+    expect(smoothed.every((point) => {
+      const localX = (point.longitude - geometry.projection.centerLongitude) *
+        geometry.projection.longitudeScale * 111_320;
+      const localZ = (point.latitude - geometry.projection.centerLatitude) * 111_320;
+      const nearestRoad = roadIndex.nearest({ x: localX, z: localZ }, 3);
+      return nearestRoad !== null && nearestRoad.distanceMeters <= 2.1;
+    })).toBe(true);
+    const finiteRadii = smoothed.slice(1, -1)
+      .map((_point, index) => getTrackPointTurnRadiusMeters(smoothed, index + 1) ?? Number.POSITIVE_INFINITY)
+      .filter(Number.isFinite);
+    expect(Math.min(...finiteRadii)).toBeGreaterThanOrEqual(2.8);
+    expect(Object.isFrozen(smoothed)).toBe(true);
   });
 
   it("substitutes DEM heights and fills missing samples along route distance", () => {

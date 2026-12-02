@@ -5,6 +5,37 @@ export type RideStartLocation = Readonly<Pick<TrackPoint, "latitude" | "longitud
 const earthRadiusMeters = 6_371_000;
 const degreesToRadians = Math.PI / 180;
 
+export const getTrackLocationAtDistance = (
+  points: readonly TrackPoint[],
+  requestedDistanceMeters: number,
+): RideStartLocation | null => {
+  const firstPoint = points[0];
+  if (firstPoint === undefined) return null;
+
+  const targetDistanceMeters = Math.max(0, requestedDistanceMeters);
+  let distanceAlongTrackMeters = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const start = points[index - 1];
+    const end = points[index];
+    const segmentLengthMeters = getTrackSegmentDistanceMeters(start, end);
+    if (targetDistanceMeters <= distanceAlongTrackMeters + segmentLengthMeters || index === points.length - 1) {
+      const ratio = segmentLengthMeters === 0
+        ? 0
+        : Math.max(0, Math.min(1, (targetDistanceMeters - distanceAlongTrackMeters) / segmentLengthMeters));
+      const longitudeDelta = ((end.longitude - start.longitude + 540) % 360) - 180;
+      const longitude = start.longitude + longitudeDelta * ratio;
+      return Object.freeze({
+        latitude: start.latitude + (end.latitude - start.latitude) * ratio,
+        longitude: ((longitude + 540) % 360) - 180,
+      });
+    }
+    distanceAlongTrackMeters += segmentLengthMeters;
+  }
+
+  const lastPoint = points[points.length - 1] ?? firstPoint;
+  return Object.freeze({ latitude: lastPoint.latitude, longitude: lastPoint.longitude });
+};
+
 export const getTrackDistanceAtLocation = (
   points: readonly TrackPoint[],
   location: RideStartLocation,

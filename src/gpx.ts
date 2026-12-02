@@ -7,6 +7,7 @@ export type TrackPoint = Readonly<{
 export type Track = Readonly<{
   name: string;
   points: readonly TrackPoint[];
+  timestampedPointCount?: number;
 }>;
 
 const elementsNamed = (parent: Element | Document, localName: string): readonly Element[] => {
@@ -74,10 +75,12 @@ export const parseGpx = (xml: string): Track => {
 
   const firstTrack = elementsNamed(root, "trk")[0];
   const name = firstTrack === undefined ? undefined : firstChildText(firstTrack, "name");
+  const timestampedPointCount = pointElements.filter((element) => firstChildText(element, "time") !== undefined).length;
 
   return Object.freeze({
     name: name ?? "Untitled ride",
     points: Object.freeze(points),
+    timestampedPointCount,
   });
 };
 

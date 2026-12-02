@@ -3,6 +3,8 @@ import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
 import { defaultSpiralFitParameters } from "../src/trackSpiralFit";
+import { analyzeRoute } from "../src/routeAnalysis";
+import { getTrackDistanceAtLocation, getTrackLocationAtDistance } from "../src/rideStartPoint";
 
 const track: Track = Object.freeze({
   name: "Test route",
@@ -32,6 +34,204 @@ describe("Elm-style application state", () => {
     expect(loaded.model.isLoadingTrack).toBe(false);
     expect(loaded.model.totalDistanceMeters).toBeGreaterThan(50);
     expect(loaded.effects[0]).toMatchObject({ type: "RenderTrack", track, requestId: 2 });
+  });
+
+  it("ignores route-analysis results from a prior GPX request", () => {
+    const loaded = loadTrack();
+    const analysis = analyzeRoute(track);
+    const stale = updateApp(loaded.model, {
+      type: "RouteAnalysisUpdated",
+      requestId: loaded.model.trackRequestId - 1,
+      analysis,
+    });
+    const current = updateApp(loaded.model, {
+      type: "RouteAnalysisUpdated",
+      requestId: loaded.model.trackRequestId,
+      analysis,
+    });
+
+    expect(stale.model).toBe(loaded.model);
+    expect(current.model.routeAnalysis).toBe(analysis);
+  });
+
+  it("applies and reverses a recommendation as a section-scoped Elm transition", () => {
+    const denseTrack: Track = Object.freeze({
+      name: "Dense route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: Math.sin(index / 5),
+      }))),
+    });
+    let model = loadTrack().model;
+    model = updateApp(model, {
+      type: "TrackParsed",
+      requestId: model.trackRequestId,
+      track: denseTrack,
+      fileName: "dense.gpx",
+    }).model;
+    const analysis = analyzeRoute(denseTrack);
+    model = updateApp(model, { type: "RouteAnalysisUpdated", requestId: model.trackRequestId, analysis }).model;
+    const recommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(recommendation).toBeDefined();
+    if (recommendation === undefined) return;
+
+    const selected = updateApp(model, { type: "AnalysisSectionSelected", sectionId: recommendation.sectionId });
+    expect(selected.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    model = selected.model;
+    const applied = updateApp(model, { type: "AnalysisRecommendationToggled", recommendationId: recommendation.id });
+    expect(applied.model.routeSectionCorrections.map(({ id }) => id)).toEqual([recommendation.id]);
+    expect(applied.model.routeSectionCorrections[0]?.strengthPercent).toBe(100);
+    expect(applied.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    expect(applied.model.isTrackSmoothingPending).toBe(true);
+    expect(applied.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections", corrections: applied.model.routeSectionCorrections });
+
+    const correctionEffect = applied.effects[0];
+    expect(correctionEffect?.type).toBe("ComputeRouteSectionCorrections");
+    if (correctionEffect?.type !== "ComputeRouteSectionCorrections") return;
+    const computed = updateApp(applied.model, {
+      type: "RouteSectionCorrectionsComputed",
+      requestId: correctionEffect.requestId,
+      sourceTrack: correctionEffect.track,
+      corrections: correctionEffect.corrections,
+      previousCorrections: correctionEffect.previousCorrections,
+      track: denseTrack,
+    });
+    expect(computed.effects[0]).toMatchObject({ type: "RenderRouteSectionCorrections", track: denseTrack });
+    const renderEffect = computed.effects[0];
+    if (renderEffect?.type !== "RenderRouteSectionCorrections") return;
+    const rendered = updateApp(computed.model, {
+      type: "RouteSectionCorrectionsRendered",
+      requestId: renderEffect.requestId,
+      sourceTrack: renderEffect.sourceTrack,
+      corrections: renderEffect.corrections,
+      track: renderEffect.track,
+    });
+    expect(rendered.model.isTrackSmoothingPending).toBe(false);
+
+    const removed = updateApp(rendered.model, { type: "AnalysisRecommendationToggled", recommendationId: recommendation.id });
+    expect(removed.model.routeSectionCorrections[0]?.strengthPercent).toBe(0);
+    expect(removed.model.isTrackSmoothingPending).toBe(true);
+    expect(removed.effects[0]).toMatchObject({
+      type: "ComputeRouteSectionCorrections",
+      corrections: [{ id: recommendation.id, strengthPercent: 0 }],
+    });
+  });
+
+  it("adjusts a recommendation continuously and leaves a zero-percent correction unchanged", () => {
+    const denseTrack: Track = Object.freeze({
+      name: "Dense route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: Math.sin(index / 5),
+      }))),
+    });
+    let model = loadTrack().model;
+    model = updateApp(model, {
+      type: "TrackParsed",
+      requestId: model.trackRequestId,
+      track: denseTrack,
+      fileName: "dense.gpx",
+    }).model;
+    const analysis = analyzeRoute(denseTrack);
+    const recommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(recommendation).toBeDefined();
+    if (recommendation === undefined) return;
+    model = updateApp(model, { type: "RouteAnalysisUpdated", requestId: model.trackRequestId, analysis }).model;
+
+    const started = updateApp(model, {
+      type: "AnalysisRecommendationAdjustmentStarted",
+      recommendationId: recommendation.id,
+    });
+    expect(started.model.adjustingRecommendationId).toBe(recommendation.id);
+    expect(started.model.routeSectionCorrections.find(({ id }) => id === recommendation.id)?.strengthPercent).toBe(0);
+    expect(started.model.playback.isPlaying).toBe(false);
+
+    const adjusted = updateApp(started.model, {
+      type: "AnalysisRecommendationStrengthChanged",
+      recommendationId: recommendation.id,
+      strengthPercent: 43.6,
+    });
+    expect(adjusted.model.routeSectionCorrections.find(({ id }) => id === recommendation.id)?.strengthPercent).toBe(44);
+    expect(adjusted.effects[0]).toMatchObject({ type: "ComputeRouteSectionCorrections" });
+
+    const zero = updateApp(adjusted.model, {
+      type: "AnalysisRecommendationStrengthChanged",
+      recommendationId: recommendation.id,
+      strengthPercent: 0,
+    });
+    const ended = updateApp(zero.model, {
+      type: "AnalysisRecommendationAdjustmentEnded",
+      recommendationId: recommendation.id,
+    });
+    expect(ended.model.adjustingRecommendationId).toBeNull();
+    expect(ended.model.routeSectionCorrections.find(({ id }) => id === recommendation.id)?.strengthPercent).toBe(0);
+    expect(updateApp(ended.model, {
+      type: "AnalysisRecommendationStrengthChanged",
+      recommendationId: recommendation.id,
+      strengthPercent: 80,
+    }).model).toBe(ended.model);
+  });
+
+  it("sets the paused Ride start to the beginning of a selected recommendation", () => {
+    const denseTrack: Track = Object.freeze({
+      name: "Dense route",
+      points: Object.freeze(Array.from({ length: 120 }, (_value, index) => Object.freeze({
+        latitude: 51,
+        longitude: index * 0.00005,
+        elevationMeters: Math.sin(index / 5),
+      }))),
+    });
+    let model = updateApp(createAppModel(), {
+      type: "TrackParsed",
+      requestId: 0,
+      track: denseTrack,
+      fileName: "dense.gpx",
+    }).model;
+    const analysis = analyzeRoute(denseTrack);
+    const sourceRecommendation = analysis.recommendations.find(({ option }) => option === "simplifyByTriangleArea");
+    expect(sourceRecommendation).toBeDefined();
+    if (sourceRecommendation === undefined) return;
+    const startDistanceMeters = 55;
+    const recommendation = Object.freeze({
+      ...sourceRecommendation,
+      sectionId: "test-recommendation-section",
+      sectionStartMeters: startDistanceMeters,
+      sectionEndMeters: 120,
+    });
+    const routeAnalysis = Object.freeze({
+      ...analysis,
+      recommendations: Object.freeze([recommendation]),
+    });
+    model = updateApp(model, {
+      type: "RouteAnalysisUpdated",
+      requestId: model.trackRequestId,
+      analysis: routeAnalysis,
+    }).model;
+    model = updateApp(model, { type: "SelectView", view: "ride" }).model;
+    model = updateApp(model, { type: "RideActionActivated" }).model;
+
+    const selected = updateApp(model, {
+      type: "AnalysisRecommendationSelected",
+      recommendationId: recommendation.id,
+    });
+    const expectedLocation = getTrackLocationAtDistance(denseTrack.points, startDistanceMeters);
+    expect(expectedLocation).not.toBeNull();
+    if (expectedLocation === null) return;
+    const expectedDistance = getTrackDistanceAtLocation(denseTrack.points, expectedLocation, startDistanceMeters);
+
+    expect(selected.model.selectedAnalysisSectionId).toBe(recommendation.sectionId);
+    expect(selected.model.temporaryRideStartLocation).toEqual(expectedLocation);
+    expect(selected.model.temporaryRideStartDistanceMeters).toBeCloseTo(expectedDistance, 4);
+    expect(selected.model.playback.distanceMeters).toBeCloseTo(expectedDistance, 4);
+    expect(selected.model.playback.isPlaying).toBe(false);
+    expect(selected.model.routeSectionCorrections).toEqual([]);
+    expect(selected.effects).toEqual([
+      { type: "ResetRideFrameClock" },
+      { type: "SetRidePaused", paused: true },
+      { type: "SetRideDistance", distanceMeters: selected.model.playback.distanceMeters },
+    ]);
   });
 
   it("pauses on every first activation, including after speed changes and resume", () => {
