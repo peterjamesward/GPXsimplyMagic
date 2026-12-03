@@ -1,51 +1,65 @@
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
 import type { TrackPoint } from "./gpx";
+import { createRouteConstraintIndex } from "./routeConstraints";
 
-export type SpiralFitParameters = Readonly<{
-  maximumTranslationMeters: number;
-  minimumRadiusMeters: number;
-}>;
-
-export type SpiralFitParameter = keyof SpiralFitParameters;
-
-export const defaultSpiralFitParameters: SpiralFitParameters = Object.freeze({
-  maximumTranslationMeters: 5,
-  minimumRadiusMeters: 5,
-});
-
-export const spiralFitParameterRanges = Object.freeze({
-  maximumTranslationMeters: Object.freeze({ min: 1, max: 20, step: 1 }),
-  minimumRadiusMeters: Object.freeze({ min: 2, max: 30, step: 1 }),
-});
-
-export class SpiralFitError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SpiralFitError";
-  }
-}
+export type RoadSpatialMatch = Readonly<{ x: number; z: number; distanceMeters: number }>;
+export type RoadSpatialIndex = (
+  point: Readonly<{ x: number; z: number }>,
+  maximumDistanceMeters?: number,
+  direction?: Readonly<{ x: number; z: number }>,
+) => RoadSpatialMatch | null;
 
 type LocalPoint = Readonly<{ x: number; z: number; elevationMeters: number }>;
-type Segment = Readonly<{ start: LocalPoint; end: LocalPoint; minX: number; maxX: number; minZ: number; maxZ: number; centerX: number; centerZ: number }>;
-type Bounds = Readonly<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
-type Leaf = Readonly<Bounds & { segments: readonly Segment[] }>;
-type Branch = Readonly<Bounds & { left: Node; right: Node }>;
-type Node = Leaf | Branch;
 type TurnImpulse = Readonly<{
   stationMeters: number;
   angleRadians: number;
   halfLengthMeters: number;
-  estimatedRadiusMeters: number;
 }>;
 type CurvatureEvent = Readonly<{ stationMeters: number; slopeChange: number }>;
 
 const earthMetersPerDegree = 111_320;
-const minimumFitSampleSpacingMeters = 0.5;
 const maximumFitSampleSpacingMeters = 2;
-const maximumCurveChordErrorMeters = 0.005;
+export const maximumCurveApproximationErrorMeters = 0.005;
 const curvatureTransitionHalfLengthMeters = 12;
-const treatAsStraightRadiusMeters = 200;
-const routeIndexLeafSize = 8;
+const maximumRouteDeviationMeters = 5;
+const roadCorridorSearchRadiusMeters = 15;
+const roadCorridorHalfWidthMeters = 3;
+
+export const getCurveApproximationErrorBoundMeters = (curvature: number, segmentLengthMeters: number): number =>
+  Math.abs(curvature) * segmentLengthMeters ** 2 / 8;
+
+export const getMaximumCurveApproximationErrorBoundMeters = (
+  stations: readonly number[],
+  curvatures: readonly number[],
+): number => {
+  if (stations.length !== curvatures.length) {
+    throw new RangeError("Curve-error estimation requires matching station and curvature samples.");
+  }
+  let maximumError = 0;
+  for (let index = 1; index < stations.length; index += 1) {
+    const maximumCurvature = Math.max(Math.abs(curvatures[index - 1]), Math.abs(curvatures[index]));
+    maximumError = Math.max(
+      maximumError,
+      getCurveApproximationErrorBoundMeters(maximumCurvature, stations[index] - stations[index - 1]),
+    );
+  }
+  return maximumError;
+};
+
+export const getCurveApproximationSampleSpacingMeters = (
+  curvature: number,
+  errorToleranceMeters = maximumCurveApproximationErrorMeters,
+): number => {
+  if (!Number.isFinite(curvature) || !Number.isFinite(errorToleranceMeters) || errorToleranceMeters <= 0) {
+    throw new RangeError("Curve sampling requires finite curvature and a positive error tolerance.");
+  }
+  const absoluteCurvature = Math.abs(curvature);
+  if (absoluteCurvature <= 1e-9) return maximumFitSampleSpacingMeters;
+  return Math.min(
+    maximumFitSampleSpacingMeters,
+    Math.sqrt(8 * errorToleranceMeters / absoluteCurvature),
+  );
+};
 
 const toLocalPoints = (points: readonly TrackPoint[], projection: TrackProjection): readonly LocalPoint[] => {
   const longitudes = getContinuousLongitudes(points);
@@ -63,93 +77,6 @@ const fromLocalPoint = (point: LocalPoint, projection: TrackProjection): TrackPo
     longitude: ((longitude + 180) % 360 + 360) % 360 - 180,
     elevationMeters: point.elevationMeters,
   });
-};
-
-const distanceSquaredToSegment = (point: LocalPoint, start: LocalPoint, end: LocalPoint): number => {
-  const dx = end.x - start.x;
-  const dz = end.z - start.z;
-  const lengthSquared = dx * dx + dz * dz;
-  const progress = lengthSquared === 0
-    ? 0
-    : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared));
-  return (point.x - start.x - dx * progress) ** 2 + (point.z - start.z - dz * progress) ** 2;
-};
-
-const distanceSquaredToBounds = (point: LocalPoint, bounds: Bounds): number => {
-  const dx = point.x < bounds.minX ? bounds.minX - point.x : point.x > bounds.maxX ? point.x - bounds.maxX : 0;
-  const dz = point.z < bounds.minZ ? bounds.minZ - point.z : point.z > bounds.maxZ ? point.z - bounds.maxZ : 0;
-  return dx * dx + dz * dz;
-};
-
-const getRadiusThroughPoints = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
-  const firstLength = Math.hypot(current.x - previous.x, current.z - previous.z);
-  const secondLength = Math.hypot(next.x - current.x, next.z - current.z);
-  const thirdLength = Math.hypot(next.x - previous.x, next.z - previous.z);
-  const twiceArea = Math.abs(
-    (current.x - previous.x) * (next.z - previous.z) -
-    (current.z - previous.z) * (next.x - previous.x),
-  );
-  return twiceArea <= 1e-10 ? Number.POSITIVE_INFINITY : firstLength * secondLength * thirdLength / (2 * twiceArea);
-};
-
-const buildSegmentIndex = (route: readonly LocalPoint[]): Node => {
-  const segments = route.slice(1).map((end, index): Segment => {
-    const start = route[index];
-    return Object.freeze({
-      start,
-      end,
-      minX: Math.min(start.x, end.x),
-      maxX: Math.max(start.x, end.x),
-      minZ: Math.min(start.z, end.z),
-      maxZ: Math.max(start.z, end.z),
-      centerX: (start.x + end.x) / 2,
-      centerZ: (start.z + end.z) / 2,
-    });
-  });
-  const build = (items: readonly Segment[]): Node => {
-    const bounds = items.reduce((result, segment) => ({
-      minX: Math.min(result.minX, segment.minX),
-      maxX: Math.max(result.maxX, segment.maxX),
-      minZ: Math.min(result.minZ, segment.minZ),
-      maxZ: Math.max(result.maxZ, segment.maxZ),
-    }), {
-      minX: Number.POSITIVE_INFINITY,
-      maxX: Number.NEGATIVE_INFINITY,
-      minZ: Number.POSITIVE_INFINITY,
-      maxZ: Number.NEGATIVE_INFINITY,
-    });
-    if (items.length <= routeIndexLeafSize) return Object.freeze({ ...bounds, segments: items });
-    const splitOnX = bounds.maxX - bounds.minX >= bounds.maxZ - bounds.minZ;
-    const sorted = [...items].sort((first, second) =>
-      (splitOnX ? first.centerX - second.centerX : first.centerZ - second.centerZ));
-    const middle = Math.floor(sorted.length / 2);
-    return Object.freeze({ ...bounds, left: build(sorted.slice(0, middle)), right: build(sorted.slice(middle)) });
-  };
-  return build(segments);
-};
-
-const getNearestRouteDistance = (point: LocalPoint, index: Node): number => {
-  let nearestSquared = Number.POSITIVE_INFINITY;
-  const visit = (node: Node): void => {
-    if (distanceSquaredToBounds(point, node) > nearestSquared) return;
-    if ("segments" in node) {
-      for (const segment of node.segments) {
-        nearestSquared = Math.min(nearestSquared, distanceSquaredToSegment(point, segment.start, segment.end));
-      }
-      return;
-    }
-    const leftDistance = distanceSquaredToBounds(point, node.left);
-    const rightDistance = distanceSquaredToBounds(point, node.right);
-    if (leftDistance <= rightDistance) {
-      visit(node.left);
-      visit(node.right);
-    } else {
-      visit(node.right);
-      visit(node.left);
-    }
-  };
-  visit(index);
-  return Math.sqrt(nearestSquared);
 };
 
 const signedTurnRadians = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
@@ -174,7 +101,6 @@ const getCumulativeDistances = (points: readonly LocalPoint[]): readonly number[
 const getTurnImpulses = (
   points: readonly LocalPoint[],
   cumulativeDistances: readonly number[],
-  minimumRadiusMeters: number,
 ): readonly TurnImpulse[] => {
   const turns: TurnImpulse[] = [];
   for (let index = 1; index < points.length - 1; index += 1) {
@@ -188,17 +114,11 @@ const getTurnImpulses = (
     const angleRadians = signedTurnRadians(previous, current, next);
     const absoluteAngle = Math.abs(angleRadians);
     if (absoluteAngle < 1e-6) continue;
-    if (absoluteAngle >= Math.PI - 0.02) {
-      throw new SpiralFitError("A near-reversal cannot be represented by the selected straight-and-spiral fit.");
-    }
-
-    const estimatedRadiusMeters = ((incomingLength + outgoingLength) / 2) / absoluteAngle;
 
     turns.push(Object.freeze({
       stationMeters: cumulativeDistances[index],
       angleRadians,
-      halfLengthMeters: Math.max(curvatureTransitionHalfLengthMeters, absoluteAngle * minimumRadiusMeters),
-      estimatedRadiusMeters,
+      halfLengthMeters: curvatureTransitionHalfLengthMeters,
     }));
   }
   return Object.freeze(turns);
@@ -217,10 +137,8 @@ const getCurvatureEvents = (turns: readonly TurnImpulse[]): readonly CurvatureEv
 const getCurvatureAtStations = (
   stations: readonly number[],
   turns: readonly TurnImpulse[],
-  minimumRadiusMeters: number,
   events: readonly CurvatureEvent[],
 ): readonly number[] => {
-  const maximumCurvature = 1 / minimumRadiusMeters;
   const positiveEvents = events.filter((event) => event.stationMeters > 0);
   let curvature = turns.reduce((total, turn) => {
     const distance = Math.abs(turn.stationMeters);
@@ -249,7 +167,7 @@ const getCurvatureAtStations = (
     }
     curvature += slope * (station - previousStation);
     previousStation = station;
-    return Math.max(-maximumCurvature, Math.min(maximumCurvature, curvature));
+    return curvature;
   }));
 };
 
@@ -278,20 +196,111 @@ const getPointAtDistance = (
   });
 };
 
-const getCurvatureSampleSpacing = (curvature: number): number => {
-  if (curvature <= 1e-9) return maximumFitSampleSpacingMeters;
-  const spacingForChordError = Math.sqrt(8 * maximumCurveChordErrorMeters / curvature);
-  return Math.max(
-    minimumFitSampleSpacingMeters,
-    Math.min(maximumFitSampleSpacingMeters, spacingForChordError),
-  );
+const createRouteIndex = (
+  points: readonly LocalPoint[],
+  cumulativeDistances: readonly number[],
+) => createRouteConstraintIndex(points.map((point, index) => Object.freeze({
+  x: point.x,
+  y: point.elevationMeters,
+  z: point.z,
+  pointNumber: index + 1,
+  distanceMeters: cumulativeDistances[index],
+  gradientPercent: null,
+  altitudeMeters: point.elevationMeters,
+})));
+
+const getMaximumRouteDeviation = (
+  sourceIndex: ReturnType<typeof createRouteIndex>,
+  sourcePoints: readonly LocalPoint[],
+  fittedPoints: readonly LocalPoint[],
+  fittedDistances: readonly number[],
+): number => {
+  const fittedIndex = createRouteIndex(fittedPoints, fittedDistances);
+  let maximumDistance = 0;
+  for (const point of sourcePoints) {
+    maximumDistance = Math.max(maximumDistance, fittedIndex(point.x, point.z, 0).nearest.distance);
+  }
+  for (const point of fittedPoints) {
+    maximumDistance = Math.max(maximumDistance, sourceIndex(point.x, point.z, 0).nearest.distance);
+  }
+  return maximumDistance;
 };
+
+const blendFits = (
+  baseline: readonly LocalPoint[],
+  candidate: readonly LocalPoint[],
+  strength: number,
+): readonly LocalPoint[] => Object.freeze(candidate.map((point, index) => {
+  const source = baseline[index];
+  return Object.freeze({
+    x: source.x + (point.x - source.x) * strength,
+    z: source.z + (point.z - source.z) * strength,
+    elevationMeters: point.elevationMeters,
+  });
+}));
+
+const retainRouteFidelity = (
+  source: readonly LocalPoint[],
+  sourceDistances: readonly number[],
+  baseline: readonly LocalPoint[],
+  candidate: readonly LocalPoint[],
+  stations: readonly number[],
+): readonly LocalPoint[] => {
+  const sourceIndex = createRouteIndex(source, sourceDistances);
+  const getDeviation = (points: readonly LocalPoint[]): number =>
+    getMaximumRouteDeviation(sourceIndex, source, points, stations);
+  if (getDeviation(candidate) <= maximumRouteDeviationMeters) {
+    return candidate;
+  }
+
+  let lowestValidStrength = 0;
+  let highestInvalidStrength = 1;
+  for (let iteration = 0; iteration < 12; iteration += 1) {
+    const strength = (lowestValidStrength + highestInvalidStrength) / 2;
+    const blended = blendFits(baseline, candidate, strength);
+    if (getDeviation(blended) <= maximumRouteDeviationMeters) {
+      lowestValidStrength = strength;
+    } else {
+      highestInvalidStrength = strength;
+    }
+  }
+  return blendFits(baseline, candidate, lowestValidStrength);
+};
+
+const constrainToRoadCorridor = (
+  sourcePoints: readonly LocalPoint[],
+  sourceDistances: readonly number[],
+  fittedPoints: readonly LocalPoint[],
+  stations: readonly number[],
+  findRoad: RoadSpatialIndex,
+): readonly LocalPoint[] => Object.freeze(fittedPoints.map((point, index) => {
+  const station = stations[index];
+  const source = getPointAtDistance(sourcePoints, sourceDistances, station);
+  const before = getPointAtDistance(sourcePoints, sourceDistances, Math.max(0, station - 1));
+  const after = getPointAtDistance(sourcePoints, sourceDistances, Math.min(sourceDistances.at(-1)!, station + 1));
+  const directionLength = Math.hypot(after.x - before.x, after.z - before.z);
+  const direction = directionLength <= 1e-6
+    ? undefined
+    : Object.freeze({ x: (after.x - before.x) / directionLength, z: (after.z - before.z) / directionLength });
+  const road = findRoad(source, roadCorridorSearchRadiusMeters, direction);
+  if (road === null) return point;
+
+  const offsetX = point.x - road.x;
+  const offsetZ = point.z - road.z;
+  const offsetLength = Math.hypot(offsetX, offsetZ);
+  if (offsetLength <= roadCorridorHalfWidthMeters) return point;
+  const ratio = roadCorridorHalfWidthMeters / offsetLength;
+  return Object.freeze({
+    ...point,
+    x: road.x + offsetX * ratio,
+    z: road.z + offsetZ * ratio,
+  });
+}));
 
 const createFitStations = (
   totalDistanceMeters: number,
   turns: readonly TurnImpulse[],
   curvatureEvents: readonly CurvatureEvent[],
-  minimumRadiusMeters: number,
 ): readonly number[] => {
   const coarseStations = new Set<number>([0, totalDistanceMeters]);
   for (let distance = maximumFitSampleSpacingMeters; distance < totalDistanceMeters; distance += maximumFitSampleSpacingMeters) {
@@ -312,7 +321,6 @@ const createFitStations = (
   const coarseCurvatures = getCurvatureAtStations(
     orderedCoarseStations,
     turns,
-    minimumRadiusMeters,
     curvatureEvents,
   );
   const stations = [orderedCoarseStations[0]];
@@ -320,7 +328,7 @@ const createFitStations = (
     const start = orderedCoarseStations[index - 1];
     const end = orderedCoarseStations[index];
     const maximumCurvature = Math.max(Math.abs(coarseCurvatures[index - 1]), Math.abs(coarseCurvatures[index]));
-    const spacing = getCurvatureSampleSpacing(maximumCurvature);
+    const spacing = getCurveApproximationSampleSpacingMeters(maximumCurvature);
     const subdivisionCount = Math.ceil((end - start) / spacing);
     for (let subdivision = 1; subdivision <= subdivisionCount; subdivision += 1) {
       stations.push(start + (end - start) * subdivision / subdivisionCount);
@@ -347,10 +355,26 @@ const integrateCurvature = (
 
   for (let index = 1; index < stations.length; index += 1) {
     const distance = stations[index] - stations[index - 1];
-    const headingChange = (curvatures[index - 1] + curvatures[index]) * distance / 2;
-    const middleHeading = heading + headingChange / 2;
-    x += Math.cos(middleHeading) * distance;
-    z += Math.sin(middleHeading) * distance;
+    const startCurvature = curvatures[index - 1];
+    const curvatureChange = curvatures[index] - startCurvature;
+    const headingAt = (progress: number): number =>
+      heading + startCurvature * distance * progress + curvatureChange * distance * progress ** 2 / 2;
+    const outerProgress = 0.5 - Math.sqrt(15) / 10;
+    const centerProgress = 0.5;
+    const innerProgress = 0.5 + Math.sqrt(15) / 10;
+    const outerWeight = 5 / 18;
+    const centerWeight = 8 / 18;
+    x += distance * (
+      outerWeight * Math.cos(headingAt(outerProgress)) +
+      centerWeight * Math.cos(headingAt(centerProgress)) +
+      outerWeight * Math.cos(headingAt(innerProgress))
+    );
+    z += distance * (
+      outerWeight * Math.sin(headingAt(outerProgress)) +
+      centerWeight * Math.sin(headingAt(centerProgress)) +
+      outerWeight * Math.sin(headingAt(innerProgress))
+    );
+    const headingChange = (startCurvature + curvatures[index]) * distance / 2;
     heading += headingChange;
     const sourcePoint = getPointAtDistance(sourcePoints, cumulativeDistances, stations[index]);
     integrated.push(Object.freeze({ x, z, elevationMeters: sourcePoint.elevationMeters }));
@@ -374,62 +398,35 @@ const integrateCurvature = (
 const buildCurvatureFit = (
   localPoints: readonly LocalPoint[],
   cumulativeDistances: readonly number[],
-  parameters: SpiralFitParameters,
   turns: readonly TurnImpulse[],
+  findRoad?: RoadSpatialIndex,
 ): readonly LocalPoint[] => {
   const totalDistanceMeters = cumulativeDistances[cumulativeDistances.length - 1];
   const curvatureEvents = getCurvatureEvents(turns);
-  const stations = createFitStations(totalDistanceMeters, turns, curvatureEvents, parameters.minimumRadiusMeters);
-  const curvatures = getCurvatureAtStations(stations, turns, parameters.minimumRadiusMeters, curvatureEvents);
-  const fitted = integrateCurvature(localPoints, cumulativeDistances, stations, curvatures);
-  for (let index = 1; index < fitted.length - 1; index += 1) {
-    if (getRadiusThroughPoints(fitted[index - 1], fitted[index], fitted[index + 1]) < parameters.minimumRadiusMeters - 0.05) {
-      throw new SpiralFitError("The fitted alignment would violate the selected minimum radius.");
-    }
-  }
-
-  const fittedIndex = buildSegmentIndex(fitted);
-  const sourceIndex = buildSegmentIndex(localPoints);
-  let maximumDeviation = 0;
-  for (const point of localPoints) {
-    maximumDeviation = Math.max(maximumDeviation, getNearestRouteDistance(point, fittedIndex));
-  }
-  for (const point of fitted) {
-    maximumDeviation = Math.max(maximumDeviation, getNearestRouteDistance(point, sourceIndex));
-  }
-  if (maximumDeviation > parameters.maximumTranslationMeters + 1e-6) {
-    throw new SpiralFitError(
-      `The fitted alignment deviates by ${maximumDeviation.toFixed(1)} m, exceeding the ${parameters.maximumTranslationMeters} m translation limit.`,
-    );
-  }
-  return fitted;
+  const stations = createFitStations(totalDistanceMeters, turns, curvatureEvents);
+  const curvatures = getCurvatureAtStations(stations, turns, curvatureEvents);
+  const integrated = integrateCurvature(localPoints, cumulativeDistances, stations, curvatures);
+  const baseline = Object.freeze(stations.map((station) => getPointAtDistance(localPoints, cumulativeDistances, station)));
+  const roadGuided = findRoad === undefined
+    ? integrated
+    : constrainToRoadCorridor(localPoints, cumulativeDistances, integrated, stations, findRoad);
+  return retainRouteFidelity(localPoints, cumulativeDistances, baseline, roadGuided, stations);
 };
 
 export const fitTrackWithStraightsAndSpirals = (
   points: readonly TrackPoint[],
   projection: TrackProjection,
-  parameters: SpiralFitParameters = defaultSpiralFitParameters,
+  findRoad?: RoadSpatialIndex,
 ): readonly TrackPoint[] => {
   if (points.length < 3) return points;
-  if (!Number.isFinite(parameters.maximumTranslationMeters) || parameters.maximumTranslationMeters <= 0 ||
-    !Number.isFinite(parameters.minimumRadiusMeters) || parameters.minimumRadiusMeters <= 0) {
-    throw new SpiralFitError("Maximum translation and minimum radius must both be positive finite values.");
-  }
 
   const localPoints = toLocalPoints(points, projection);
   const cumulativeDistances = getCumulativeDistances(localPoints);
   const totalDistanceMeters = cumulativeDistances[cumulativeDistances.length - 1];
   if (totalDistanceMeters <= 1e-6) return points;
 
-  const allTurns = getTurnImpulses(localPoints, cumulativeDistances, parameters.minimumRadiusMeters);
-  const curvedTurns = allTurns.filter((turn) => turn.estimatedRadiusMeters < treatAsStraightRadiusMeters);
-  let fittedLocalPoints: readonly LocalPoint[];
-  try {
-    fittedLocalPoints = buildCurvatureFit(localPoints, cumulativeDistances, parameters, curvedTurns);
-  } catch (error) {
-    if (!(error instanceof SpiralFitError) || curvedTurns.length === allTurns.length) throw error;
-    fittedLocalPoints = buildCurvatureFit(localPoints, cumulativeDistances, parameters, allTurns);
-  }
+  const turns = getTurnImpulses(localPoints, cumulativeDistances);
+  const fittedLocalPoints = buildCurvatureFit(localPoints, cumulativeDistances, turns, findRoad);
 
   const fitted = fittedLocalPoints.map((point) => fromLocalPoint(point, projection));
   fitted[0] = points[0];

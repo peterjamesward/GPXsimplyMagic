@@ -59,11 +59,14 @@ import {
   type AppModel,
   type ViewMode,
 } from "./app";
-import { renderRideControls } from "./appDom";
+import { renderReversalSummary, renderRideControls } from "./appDom";
 import { viewApp } from "./appView";
 import type { RideSceneRenderer } from "./rideRenderer";
-import { automaticTrackSmoothingOptions, smoothTrack } from "./trackSmoothing";
-import { SpiralFitError } from "./trackSpiralFit";
+import {
+  defaultTrackSmoothingOptions,
+  createTrackProposal,
+  type TrackSmoothingOption,
+} from "./trackSmoothing";
 import "./styles.css";
 
 type TerrainMap = ReturnType<typeof import("./maplibreTerrain").createTerrainMap>;
@@ -98,10 +101,23 @@ const elevationSource = document.querySelector<HTMLElement>("#elevation-source")
 const trackSmoothingStatus = document.querySelector<HTMLElement>("#track-smoothing-status");
 const trackSmoothingLoading = document.querySelector<HTMLElement>(".track-smoothing-loading");
 const applyProposedChangesButton = document.querySelector<HTMLButtonElement>("#apply-proposed-changes");
+const correctionStrengthSlider = document.querySelector<HTMLInputElement>("#correction-strength");
+const correctionStrengthValue = document.querySelector<HTMLOutputElement>("#correction-strength-value");
 const routeComparisonLegend = document.querySelector<HTMLElement>("#route-comparison-legend");
 const routeComparisonCurrent = document.querySelector<HTMLElement>("#route-comparison-current");
 const routeComparisonProposed = document.querySelector<HTMLElement>("#route-comparison-proposed");
 const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
+const trackSmoothingPanel = document.querySelector<HTMLElement>("#track-smoothing-panel");
+const closeControlsButton = document.querySelector<HTMLButtonElement>("#close-controls");
+const showControlsButton = document.querySelector<HTMLButtonElement>("#show-controls");
+const reversalCount = document.querySelector<HTMLElement>("#reversal-count");
+const reversalInformation = document.querySelector<HTMLElement>("#reversal-information");
+const reversalSummary = document.querySelector<HTMLElement>("#reversal-summary");
+const smoothingOptionControls = [...document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]")]
+  .map((input) => Object.freeze({
+    input,
+    option: input.dataset.smoothingOption as TrackSmoothingOption,
+  }));
 
 if (
   canvas === null ||
@@ -134,10 +150,19 @@ if (
   trackSmoothingStatus === null ||
   trackSmoothingLoading === null ||
   applyProposedChangesButton === null ||
+  correctionStrengthSlider === null ||
+  correctionStrengthValue === null ||
   routeComparisonLegend === null ||
   routeComparisonCurrent === null ||
   routeComparisonProposed === null ||
-  downloadTrackButton === null
+  downloadTrackButton === null ||
+  trackSmoothingPanel === null ||
+  closeControlsButton === null ||
+  showControlsButton === null ||
+  reversalCount === null ||
+  reversalInformation === null ||
+  reversalSummary === null ||
+  smoothingOptionControls.length !== Object.keys(defaultTrackSmoothingOptions).length
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -176,6 +201,8 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   routeViewPanel.inert = view.routePanelHidden;
   terrainViewPanel.inert = view.mapPanelHidden;
   routeViewPanel.classList.toggle("is-riding", isRideActive);
+  trackSmoothingPanel.hidden = !view.controlsPanelOpen;
+  showControlsButton.hidden = view.controlsPanelOpen;
   terrainControl.hidden = view.terrainControlHidden;
   roadSurfaceControl.hidden = view.terrainControlHidden;
   rideControls.hidden = view.rideControlsHidden;
@@ -184,9 +211,28 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   viewer.classList.toggle("is-dragging", view.isDraggingFile);
   terrainVisibilityToggle.checked = view.terrainVisible;
   whiteRoadSurfaceToggle.checked = view.roadSurfaceWhite;
+  smoothingOptionControls.forEach(({ input, option }) => {
+    input.checked = view.trackSmoothingOptions[option];
+  });
+  renderReversalSummary(
+    reversalSummary,
+    reversalCount,
+    reversalInformation,
+    view.reversalSummaryHidden,
+    view.reversalAnalysisAvailable,
+    view.reversalDistancesMeters,
+  );
   applyProposedChangesButton.disabled = view.applyProposedChangesDisabled;
   applyProposedChangesButton.textContent = view.applyProposedChangesLabel;
   applyProposedChangesButton.setAttribute("aria-label", view.applyProposedChangesLabel);
+  applyProposedChangesButton.classList.toggle(
+    "is-revert",
+    view.applyProposedChangesLabel === "Revert to original GPX",
+  );
+  correctionStrengthSlider.disabled = view.correctionStrengthDisabled;
+  correctionStrengthSlider.value = String(view.correctionStrengthPercent);
+  correctionStrengthValue.value = `${view.correctionStrengthPercent}%`;
+  correctionStrengthValue.textContent = `${view.correctionStrengthPercent}%`;
   downloadTrackButton.disabled = view.downloadDisabled;
   trackSmoothingLoading.hidden = !view.trackSmoothingPending;
   trackSmoothingStatus.classList.toggle("is-loading", view.trackSmoothingPending);
@@ -195,15 +241,21 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   if (view.trackSmoothingError !== null) {
     trackSmoothingStatus.textContent = `Some corrections could not be proposed: ${view.trackSmoothingError}`;
   } else if (view.trackSmoothingPending) {
-    trackSmoothingStatus.textContent = view.statusMessage.startsWith("Applying the proposed route")
-      ? "Applying the proposed route across all views…"
-      : "Preparing a proposal with available road and elevation data…";
+    trackSmoothingStatus.textContent = view.statusMessage.startsWith("Applying the")
+      ? view.statusMessage
+      : view.statusMessage.startsWith("Restoring the original GPX")
+        ? "Restoring the original GPX across all views…"
+        : "Preparing a proposal with available road and elevation data…";
   } else if (view.statusIsError) {
     trackSmoothingStatus.textContent = view.statusMessage;
   } else if (view.trackSmoothingDisabled) {
     trackSmoothingStatus.textContent = "Open a GPX route to prepare a correction proposal.";
   } else if (view.routeComparisonApplied) {
-    trackSmoothingStatus.textContent = "Proposal applied; the loaded route remains visible for comparison.";
+    trackSmoothingStatus.textContent = view.correctionStrengthPercent === 0
+      ? "The 0% preview is the original GPX. Revert to make it the active route."
+      : view.applyProposedChangesLabel === "Revert to original GPX"
+        ? "This correction strength is already applied. Revert to restore the original GPX."
+        : `The applied route remains active. Preview ${view.correctionStrengthPercent}% and apply it to replace the current correction.`;
   } else if (!view.showRouteComparisonLegend) {
     trackSmoothingStatus.textContent = "No correction proposal is available.";
   } else if (view.applyProposedChangesDisabled) {
@@ -213,12 +265,12 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   }
   routeComparisonLegend.hidden = !view.showRouteComparisonLegend;
   routeComparisonLegend.classList.toggle("is-applied", view.routeComparisonApplied);
-  routeComparisonCurrent.textContent = view.routeComparisonApplied ? "Applied proposal" : "Loaded GPX";
-  routeComparisonProposed.textContent = view.routeComparisonApplied ? "Loaded baseline" : "Proposed preview";
-  routeComparisonCurrent.classList.toggle("route-comparison-loaded", !view.routeComparisonApplied);
-  routeComparisonCurrent.classList.toggle("route-comparison-preview", view.routeComparisonApplied);
-  routeComparisonProposed.classList.toggle("route-comparison-loaded", view.routeComparisonApplied);
-  routeComparisonProposed.classList.toggle("route-comparison-baseline", view.routeComparisonApplied);
+  routeComparisonCurrent.textContent = view.routeComparisonCurrentLabel;
+  routeComparisonProposed.textContent = view.routeComparisonPreviewLabel;
+  routeComparisonCurrent.classList.add("route-comparison-loaded");
+  routeComparisonCurrent.classList.remove("route-comparison-preview", "route-comparison-baseline");
+  routeComparisonProposed.classList.add("route-comparison-preview");
+  routeComparisonProposed.classList.remove("route-comparison-loaded", "route-comparison-baseline");
   renderRideControls(rideControlElements, view.ride);
   statusMessage.textContent = view.statusMessage;
   statusMessage.classList.toggle("is-error", view.statusIsError);
@@ -229,7 +281,7 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
 
 let runAppEffect = (_effect: AppEffect, _dispatch: (message: AppMessage) => void): void => {};
 const app = createAppRuntime(
-  createAppModel(terrainVisibilityToggle.checked, automaticTrackSmoothingOptions),
+  createAppModel(terrainVisibilityToggle.checked, defaultTrackSmoothingOptions),
   renderAppView,
   (effect, dispatch) => runAppEffect(effect, dispatch),
 );
@@ -268,9 +320,12 @@ const initializeViewer = async (): Promise<void> => {
     let clearSceneHover = (): void => {};
     let refreshRouteLandscape = (): void => {};
     let renderSmoothedTrack = (_track: Track): void => {};
-    let renderTrackPreview = (_track: Track): void => {};
+    let renderTrackBaseline = (_track: Track): void => {};
+    let renderTrackPreview = (_track: Track, _activeTrack?: Track): void => {};
     let loadFullRouteDem = (): void => {};
     let smoothingComputeTimer: number | null = null;
+    let previewRenderFrame = 0;
+    let queuedPreviewEffect: Extract<AppEffect, { type: "RenderTrackPreview" }> | null = null;
     let routeLandscapeNeedsRefresh = false;
     let activateSceneView = (_view: ViewMode): void => {};
     const getCameraViewport = () => getCameraSyncViewport(
@@ -357,11 +412,15 @@ const initializeViewer = async (): Promise<void> => {
           if (activeGeometry !== null) {
             rideRenderer.setRoute(activeGeometry);
             const currentModel = model();
-            const comparisonTrack = currentModel.proposedTrackApplied ? currentModel.track : currentModel.proposedTrack;
-            const comparisonGeometry = comparisonTrack === null || activeGeometry === null
+            const previewTrack = currentModel.previewTrack;
+            const showPreview = previewTrack !== null && previewTrack !== currentModel.processedTrack;
+            const comparisonTrack = showPreview
+              ? previewTrack
+              : currentModel.proposedTrackApplied ? currentModel.track : null;
+            const comparisonGeometry = comparisonTrack === null
               ? null
               : createTrackMeshData(comparisonTrack.points, activeGeometry.projection);
-            rideRenderer.setRouteOverlay(comparisonGeometry, currentModel.proposedTrackApplied ? "#c1cbc7" : "#ffd166");
+            rideRenderer.setRouteOverlay(comparisonGeometry, showPreview ? "#ffd166" : "#c1cbc7");
             rideRenderer.setEnvironment(bestTerrainDem, activeTerrainFeatures);
             updateRideCamera();
           }
@@ -624,7 +683,7 @@ const initializeViewer = async (): Promise<void> => {
       elevationSource.textContent = "Elevation: loading";
       const refreshSmoothingWhenReady = (): void => {
         const options = model().trackSmoothingOptions;
-        if ((!options.alignToRoads || roadSmoothingDataReady) &&
+        if (roadSmoothingDataReady &&
           (!options.useDemElevations || demSmoothingDataReady)) {
           dispatch({ type: "RefreshTrackSmoothing" });
         }
@@ -671,15 +730,15 @@ const initializeViewer = async (): Promise<void> => {
       };
       activeTerrainLoader = createTerrainDemLoader(geometry, requestController.signal);
       setDisplayedTrack(track, true);
-      renderTrackPreview = (proposedTrack): void => {
-        const isChanged = proposedTrack !== track;
-        const proposedGeometry = isChanged
-          ? createTrackMeshData(proposedTrack.points, baseGeometry.projection)
+      renderTrackPreview = (previewTrack, activeTrack = model().processedTrack ?? track): void => {
+        const shouldShowPreview = previewTrack !== activeTrack;
+        const previewGeometry = shouldShowPreview
+          ? createTrackMeshData(previewTrack.points, baseGeometry.projection)
           : null;
-        routeRenderer.setRouteOverlay(proposedGeometry, "#ffd166");
-        mapController?.setRouteComparison(isChanged ? proposedTrack.points : null, "#ffd166");
-        profileView?.setRouteComparison(proposedGeometry?.routePoints ?? null, "#ffd166");
-        rideRenderer?.setRouteOverlay(proposedGeometry, "#ffd166");
+        routeRenderer.setRouteOverlay(previewGeometry, "#ffd166");
+        mapController?.setRouteComparison(shouldShowPreview ? previewTrack.points : null, "#ffd166");
+        profileView?.setRouteComparison(previewGeometry?.routePoints ?? null, "#ffd166");
+        rideRenderer?.setRouteOverlay(previewGeometry, "#ffd166");
       };
       renderLandscape(null, activeTerrainFeatures, 65, true);
       const initialMapZoom = currentTerrainView()?.zoom ?? 8;
@@ -726,6 +785,16 @@ const initializeViewer = async (): Promise<void> => {
       };
       renderSmoothedTrack = (processedTrack): void => {
         setDisplayedTrack(processedTrack, false, track);
+        renderLandscape(
+          bestTerrainDem,
+          activeTerrainFeatures,
+          getGridSizeAtZoom(currentTerrainView()?.zoom ?? initialMapZoom),
+          false,
+        );
+        updateTerrainForZoom();
+      };
+      renderTrackBaseline = (sourceTrack): void => {
+        setDisplayedTrack(sourceTrack, false);
         renderLandscape(
           bestTerrainDem,
           activeTerrainFeatures,
@@ -915,6 +984,11 @@ const initializeViewer = async (): Promise<void> => {
             });
           }
           break;
+        case "RenderTrackBaseline":
+          if (model().trackRequestId === effect.requestId && model().track === effect.track) {
+            renderTrackBaseline(effect.track);
+          }
+          break;
         case "ComputeTrackSmoothing":
           if (smoothingComputeTimer !== null) window.clearTimeout(smoothingComputeTimer);
           smoothingComputeTimer = window.setTimeout(() => {
@@ -922,9 +996,7 @@ const initializeViewer = async (): Promise<void> => {
             const currentModel = model();
             if (currentModel.track !== effect.track ||
               currentModel.trackRequestId !== effect.requestId ||
-              JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options) ||
-              (effect.options.fitStraightsAndSpirals &&
-                JSON.stringify(currentModel.spiralFitParameters) !== JSON.stringify(effect.spiralFitParameters))
+              JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options)
             ) return;
             try {
               if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
@@ -932,19 +1004,20 @@ const initializeViewer = async (): Promise<void> => {
                 loadFullRouteDem();
                 return;
               }
-              if (effect.options.alignToRoads && !roadSmoothingDataReady) return;
-              const track = smoothTrack(effect.track, effect.options, {
+              if (!roadSmoothingDataReady) return;
+              const proposal = createTrackProposal(effect.track, effect.options, {
                 projection: activeGeometry.projection,
                 roads: activeTerrainFeatures.roads,
                 ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
-              }, effect.spiralFitParameters);
+              });
               send({
                 type: "TrackSmoothingComputed",
                 requestId: effect.requestId,
                 sourceTrack: effect.track,
                 options: effect.options,
-                spiralFitParameters: effect.spiralFitParameters,
-                track,
+                track: proposal.track,
+                reversalAnalysisAvailable: proposal.reversalAnalysisAvailable,
+                reversalDistancesMeters: proposal.reversalDistancesMeters,
               });
             } catch (error) {
               send({
@@ -952,39 +1025,47 @@ const initializeViewer = async (): Promise<void> => {
                 requestId: effect.requestId,
                 sourceTrack: effect.track,
                 options: effect.options,
-                spiralFitParameters: effect.spiralFitParameters,
-                ...(error instanceof SpiralFitError ? { failedOption: "fitStraightsAndSpirals" as const } : {}),
                 message: error instanceof Error ? error.message : "Unable to update the route.",
               });
             }
           }, 32);
           break;
         case "RenderTrackPreview":
-          if (
-            model().trackRequestId !== effect.requestId ||
-            model().track !== effect.sourceTrack ||
-            model().trackSmoothingOptions !== effect.options ||
-            model().spiralFitParameters !== effect.spiralFitParameters ||
-            model().proposedTrackApplied
-          ) break;
-          try {
-            renderTrackPreview(effect.track);
-            send({
-              type: "TrackPreviewRendered",
-              requestId: effect.requestId,
-              sourceTrack: effect.sourceTrack,
-              options: effect.options,
-              spiralFitParameters: effect.spiralFitParameters,
-              track: effect.track,
-            });
-          } catch (error) {
-            send({
-              type: "TrackSmoothingFailed",
-              requestId: effect.requestId,
-              sourceTrack: effect.sourceTrack,
-              options: effect.options,
-              spiralFitParameters: effect.spiralFitParameters,
-              message: error instanceof Error ? error.message : "Unable to render the route proposal.",
+          queuedPreviewEffect = effect;
+          if (previewRenderFrame === 0) {
+            previewRenderFrame = requestAnimationFrame(() => {
+              previewRenderFrame = 0;
+              const previewEffect = queuedPreviewEffect;
+              queuedPreviewEffect = null;
+              if (
+                previewEffect === null ||
+                model().trackRequestId !== previewEffect.requestId ||
+                model().previewRequestId !== previewEffect.previewRequestId ||
+                model().track !== previewEffect.sourceTrack ||
+                model().previewTrack !== previewEffect.track ||
+                model().correctionStrengthPercent !== previewEffect.strengthPercent ||
+                model().proposedTrack === null ||
+                model().trackSmoothingOptions !== previewEffect.options
+              ) return;
+              try {
+                renderTrackPreview(previewEffect.track);
+                send({
+                  type: "TrackPreviewRendered",
+                  requestId: previewEffect.requestId,
+                  previewRequestId: previewEffect.previewRequestId,
+                  sourceTrack: previewEffect.sourceTrack,
+                  options: previewEffect.options,
+                  track: previewEffect.track,
+                });
+              } catch (error) {
+                send({
+                  type: "TrackSmoothingFailed",
+                  requestId: previewEffect.requestId,
+                  sourceTrack: previewEffect.sourceTrack,
+                  options: previewEffect.options,
+                  message: error instanceof Error ? error.message : "Unable to render the route proposal.",
+                });
+              }
             });
           }
           break;
@@ -992,8 +1073,10 @@ const initializeViewer = async (): Promise<void> => {
           if (
             model().trackRequestId !== effect.requestId ||
             model().track !== effect.sourceTrack ||
-            model().proposedTrack !== effect.track ||
-            !model().isTrackSmoothingPending || model().proposedTrackApplied
+            model().previewTrack !== effect.track ||
+            model().correctionStrengthPercent !== effect.strengthPercent ||
+            model().proposedTrack === null || !model().isTrackSmoothingPending ||
+            model().trackSmoothingOptions !== effect.options
           ) break;
           try {
             renderSmoothedTrack(effect.track);
@@ -1002,7 +1085,7 @@ const initializeViewer = async (): Promise<void> => {
               requestId: effect.requestId,
               sourceTrack: effect.sourceTrack,
               options: effect.options,
-              spiralFitParameters: effect.spiralFitParameters,
+              strengthPercent: effect.strengthPercent,
               track: effect.track,
             });
           } catch (error) {
@@ -1011,8 +1094,34 @@ const initializeViewer = async (): Promise<void> => {
               requestId: effect.requestId,
               sourceTrack: effect.sourceTrack,
               options: effect.options,
-              spiralFitParameters: effect.spiralFitParameters,
               message: error instanceof Error ? error.message : "Unable to render the updated route.",
+            });
+          }
+          break;
+        case "RenderRevertedTrack":
+          if (
+            model().trackRequestId !== effect.requestId ||
+            model().track !== effect.sourceTrack ||
+            model().proposedTrack !== effect.proposalTrack ||
+            model().previewTrack !== effect.previewTrack ||
+            !model().proposedTrackApplied || !model().isTrackSmoothingPending ||
+            model().trackSmoothingOptions !== effect.options
+          ) break;
+          try {
+            renderTrackBaseline(effect.sourceTrack);
+            renderTrackPreview(effect.previewTrack, effect.sourceTrack);
+            send({
+              type: "TrackReverted",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              proposalTrack: effect.proposalTrack,
+              options: effect.options,
+            });
+          } catch (error) {
+            send({
+              type: "TrackRenderFailed",
+              requestId: effect.requestId,
+              message: error instanceof Error ? error.message : "Unable to restore the original GPX route.",
             });
           }
           break;
@@ -1044,6 +1153,8 @@ const initializeViewer = async (): Promise<void> => {
     showRouteViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "route" }));
     showMapViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "map" }));
     showRideViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "ride" }));
+    closeControlsButton.addEventListener("click", () => dispatch({ type: "SetControlsPanelOpen", open: false }));
+    showControlsButton.addEventListener("click", () => dispatch({ type: "SetControlsPanelOpen", open: true }));
     viewTabs.forEach((tab, index) => {
       tab.addEventListener("keydown", (event: KeyboardEvent) => {
         const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown"
@@ -1071,7 +1182,27 @@ const initializeViewer = async (): Promise<void> => {
       }
       fileInput.value = "";
     });
-    applyProposedChangesButton.addEventListener("click", () => dispatch({ type: "ApplyProposedChanges" }));
+    smoothingOptionControls.forEach(({ input, option }) => {
+      input.addEventListener("change", () => dispatch({
+        type: "TrackSmoothingOptionChanged",
+        option,
+        enabled: input.checked,
+      }));
+    });
+    correctionStrengthSlider.addEventListener("input", () => dispatch({
+      type: "CorrectionStrengthChanged",
+      strengthPercent: Number(correctionStrengthSlider.value),
+    }));
+    applyProposedChangesButton.addEventListener("click", () => {
+      const current = model();
+      const shouldRevert = current.proposedTrackApplied && (
+        current.correctionStrengthPercent === 0 ||
+        current.appliedCorrectionStrengthPercent === current.correctionStrengthPercent
+      );
+      dispatch(shouldRevert
+        ? { type: "RevertAppliedChanges" }
+        : { type: "ApplyProposedChanges" });
+    });
     downloadTrackButton.addEventListener("click", () => dispatch({ type: "DownloadTrackRequested" }));
     viewer.addEventListener("dragover", (event: DragEvent) => {
       event.preventDefault();

@@ -1,7 +1,6 @@
 import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
 import type { TrackSmoothingOptions } from "./trackSmoothing";
-import type { SpiralFitParameters } from "./trackSpiralFit";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -15,17 +14,23 @@ export type AppView = Readonly<{
   isDraggingFile: boolean;
   terrainVisible: boolean;
   roadSurfaceWhite: boolean;
-  anomalousPointCount: number;
+  controlsPanelOpen: boolean;
+  reversalSummaryHidden: boolean;
+  reversalAnalysisAvailable: boolean | null;
+  reversalDistancesMeters: readonly number[];
   trackSmoothingOptions: TrackSmoothingOptions;
-  spiralFitParameters: SpiralFitParameters;
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
+  correctionStrengthPercent: number;
+  correctionStrengthDisabled: boolean;
   applyProposedChangesDisabled: boolean;
   applyProposedChangesLabel: string;
   downloadDisabled: boolean;
   showRouteComparisonLegend: boolean;
   routeComparisonApplied: boolean;
+  routeComparisonCurrentLabel: string;
+  routeComparisonPreviewLabel: string;
   ride: Readonly<{
     isDisabled: boolean;
     rewindDisabled: boolean;
@@ -50,6 +55,10 @@ export const viewApp = (model: AppModel): AppView => {
   );
   const distance = model.playback.distanceMeters;
   const isRouteLoaded = model.track !== null;
+  const isSelectedStrengthApplied = model.proposedTrackApplied &&
+    model.appliedCorrectionStrengthPercent === model.correctionStrengthPercent;
+  const shouldRevert = model.proposedTrackApplied &&
+    (model.correctionStrengthPercent === 0 || isSelectedStrengthApplied);
   const progress = model.totalDistanceMeters > 0
     ? Math.round((distance / model.totalDistanceMeters) * 1000)
     : 0;
@@ -73,19 +82,31 @@ export const viewApp = (model: AppModel): AppView => {
     isDraggingFile: model.isDraggingFile,
     terrainVisible: model.terrainVisible,
     roadSurfaceWhite: model.roadSurfaceWhite,
-    anomalousPointCount: model.anomalousPointCount,
+    controlsPanelOpen: model.controlsPanelOpen,
+    reversalSummaryHidden: !isRouteLoaded,
+    reversalAnalysisAvailable: model.reversalAnalysisAvailable,
+    reversalDistancesMeters: model.reversalDistancesMeters,
     trackSmoothingOptions: model.trackSmoothingOptions,
-    spiralFitParameters: model.spiralFitParameters,
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,
-    applyProposedChangesDisabled: model.track === null || model.proposedTrack === null ||
-      model.proposedTrack === model.track || model.isLoadingTrack || model.isTrackSmoothingPending || model.proposedTrackApplied,
-    applyProposedChangesLabel: model.proposedTrackApplied ? "Changes applied" : "Apply proposed changes",
+    correctionStrengthPercent: model.correctionStrengthPercent,
+    correctionStrengthDisabled: !isRouteLoaded || model.isLoadingTrack || model.isTrackSmoothingPending ||
+      model.proposedTrack === null,
+    applyProposedChangesDisabled: model.track === null || model.isLoadingTrack || model.isTrackSmoothingPending ||
+      model.proposedTrack === null || model.previewTrack === null ||
+      (!shouldRevert && (model.correctionStrengthPercent === 0 || model.previewTrack === model.track)),
+    applyProposedChangesLabel: shouldRevert
+      ? "Revert to original GPX"
+      : `Apply ${model.correctionStrengthPercent}% correction`,
     downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack ||
       model.isTrackSmoothingPending || !model.proposedTrackApplied,
     showRouteComparisonLegend: model.proposedTrack !== null,
     routeComparisonApplied: model.proposedTrackApplied,
+    routeComparisonCurrentLabel: model.proposedTrackApplied
+      ? `Applied ${model.appliedCorrectionStrengthPercent}%`
+      : "Loaded GPX",
+    routeComparisonPreviewLabel: `Preview ${model.correctionStrengthPercent}%`,
     ride: Object.freeze({
       isDisabled: !isRouteLoaded,
       rewindDisabled: !isRouteLoaded,

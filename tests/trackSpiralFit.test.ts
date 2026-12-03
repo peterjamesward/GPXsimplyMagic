@@ -4,10 +4,11 @@ import { describe, expect, it } from "vitest";
 import { parseGpx, type TrackPoint } from "../src/gpx";
 import { createTrackMeshData, getContinuousLongitudes } from "../src/trackGeometry";
 import {
-  defaultSpiralFitParameters,
   fitTrackWithStraightsAndSpirals,
+  getCurveApproximationSampleSpacingMeters,
+  getMaximumCurveApproximationErrorBoundMeters,
+  maximumCurveApproximationErrorMeters,
 } from "../src/trackSpiralFit";
-import { getTrackPointTurnRadiusMeters } from "../src/trackSmoothing";
 import hillingdonFixture from "../rides/Hillingdon clockwise.gpx?raw";
 
 const metersPerDegree = 111_320;
@@ -18,6 +19,22 @@ const makePoints = (coordinates: readonly (readonly [number, number])[]): readon
     longitude: east / metersPerDegree,
     elevationMeters: index,
   })));
+
+const getTurnRadiusMeters = (points: readonly TrackPoint[], index: number): number | null => {
+  if (index <= 0 || index >= points.length - 1) return null;
+  const centerLatitude = points[index].latitude;
+  const local = points.slice(index - 1, index + 2).map((point) => ({
+    x: (point.longitude - points[index].longitude) * Math.cos(centerLatitude * Math.PI / 180) * metersPerDegree,
+    z: (point.latitude - centerLatitude) * metersPerDegree,
+  }));
+  const [previous, current, next] = local;
+  const first = Math.hypot(current.x - previous.x, current.z - previous.z);
+  const second = Math.hypot(next.x - current.x, next.z - current.z);
+  const chord = Math.hypot(next.x - previous.x, next.z - previous.z);
+  const twiceArea = Math.abs((current.x - previous.x) * (next.z - previous.z) -
+    (current.z - previous.z) * (next.x - previous.x));
+  return twiceArea <= 1e-9 ? null : first * second * chord / (2 * twiceArea);
+};
 
 const getMaximumRouteDeviation = (
   source: readonly TrackPoint[],
@@ -46,46 +63,51 @@ const getMaximumRouteDeviation = (
 };
 
 describe("straight and spiral fitting", () => {
-  it("replaces a feasible corner with a sampled spiral while preserving endpoints", () => {
+  it("replaces a corner with a sampled spiral while preserving endpoints", () => {
     const points = makePoints([[0, 0], [30, 0], [30, 30]]);
     const projection = createTrackMeshData(points).projection;
 
-    const fitted = fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 3,
-    });
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
 
     expect(fitted.length).toBeGreaterThan(points.length);
     expect(fitted[0]).toEqual(points[0]);
     expect(fitted.at(-1)).toEqual(points.at(-1));
-    expect(getMaximumRouteDeviation(points, fitted, projection)).toBeLessThanOrEqual(5);
-    const radii = fitted.slice(1, -1).map((_point, index) => getTrackPointTurnRadiusMeters(fitted, index + 1) ?? 0);
-    expect(Math.min(...radii)).toBeGreaterThanOrEqual(3 - 0.05);
     expect(Object.isFrozen(fitted)).toBe(true);
     expect(fitted.every(Object.isFrozen)).toBe(true);
   });
 
-  it("rejects a fit that cannot satisfy the radius and translation limits", () => {
-    const points = makePoints([[0, 0], [10, 0], [10, 10]]);
+  it("fits a tight turn without imposing a minimum radius", () => {
+    const angle = 170 * Math.PI / 180;
+    const points = makePoints([[0, 0], [10, 0], [10 + 10 * Math.cos(angle), 10 * Math.sin(angle)]]);
     const projection = createTrackMeshData(points).projection;
-
-    expect(() => fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 1,
-      minimumRadiusMeters: 20,
-    })).toThrow(/minimum radius|translation limit/i);
-  });
-
-  it("keeps the minimum radius through a turn in the opposite direction", () => {
-    const points = makePoints([[0, 0], [30, 0], [30, -30]]);
-    const projection = createTrackMeshData(points).projection;
-    const fitted = fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 3,
-    });
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
+    const radii = fitted.slice(1, -1)
+      .map((_point, index) => getTurnRadiusMeters(fitted, index + 1))
+      .filter((value): value is number => value !== null && Number.isFinite(value));
 
     expect(fitted.length).toBeGreaterThan(points.length);
-    const radii = fitted.slice(1, -1).map((_point, index) => getTrackPointTurnRadiusMeters(fitted, index + 1) ?? 0);
-    expect(Math.min(...radii)).toBeGreaterThanOrEqual(3 - 0.05);
+    expect(Math.min(...radii)).toBeLessThan(5);
+  });
+
+  it("fits turns in either direction", () => {
+    const points = makePoints([[0, 0], [30, 0], [30, -30]]);
+    const projection = createTrackMeshData(points).projection;
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
+
+    expect(fitted.length).toBeGreaterThan(points.length);
+  });
+
+  it("returns a finite fit for a route containing a near-reversal", () => {
+    const points = makePoints([[0, 0], [10, 0], [0, 0.01], [10, 1]]);
+    const projection = createTrackMeshData(points).projection;
+
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
+
+    expect(fitted[0]).toEqual(points[0]);
+    expect(fitted.at(-1)).toEqual(points.at(-1));
+    expect(fitted.every(({ latitude, longitude, elevationMeters }) =>
+      Number.isFinite(latitude) && Number.isFinite(longitude) && Number.isFinite(elevationMeters),
+    )).toBe(true);
   });
 
   it("preserves a sustained sweeping curve instead of replacing it with minimum-radius corners", () => {
@@ -96,12 +118,9 @@ describe("straight and spiral fitting", () => {
     }));
     const projection = createTrackMeshData(points).projection;
 
-    const fitted = fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 5,
-    });
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
     const radii = fitted.slice(1, -1)
-      .map((_point, index) => getTrackPointTurnRadiusMeters(fitted, index + 1))
+      .map((_point, index) => getTurnRadiusMeters(fitted, index + 1))
       .filter((value): value is number => value !== null && Number.isFinite(value))
       .sort((first, second) => first - second);
 
@@ -122,10 +141,7 @@ describe("straight and spiral fitting", () => {
 
     const points = makePoints(coordinates);
     const projection = createTrackMeshData(points).projection;
-    const fitted = fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 5,
-    });
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
     const longitudes = getContinuousLongitudes(fitted);
     const localPoints = fitted.map((point, index) => ({
       x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
@@ -150,7 +166,19 @@ describe("straight and spiral fitting", () => {
     expect(average(curveGaps)).toBeLessThan(average(straightGaps) * 0.95);
   });
 
-  it("uses a straight for a very large-radius bend when it stays within the translation limit", () => {
+  it("keeps the maximum estimated curve-to-chord deviation within its preset tolerance", () => {
+    const tightCurvature = 0.2;
+    const spacing = getCurveApproximationSampleSpacingMeters(tightCurvature);
+    const subdivisions = Math.ceil(12 / spacing);
+    const stations = Array.from({ length: subdivisions + 1 }, (_value, index) => 12 * index / subdivisions);
+    const curvatures = stations.map((station) => 0.02 + 0.18 * station / 12);
+
+    expect(spacing).toBeLessThan(0.5);
+    expect(getMaximumCurveApproximationErrorBoundMeters(stations, curvatures))
+      .toBeLessThanOrEqual(maximumCurveApproximationErrorMeters);
+  });
+
+  it("preserves broad curves instead of treating large radii as straight", () => {
     const radius = 300;
     const sweep = Math.PI / 18;
     const points = makePoints(Array.from({ length: 21 }, (_point, index) => {
@@ -159,10 +187,7 @@ describe("straight and spiral fitting", () => {
     }));
     const projection = createTrackMeshData(points).projection;
 
-    const fitted = fitTrackWithStraightsAndSpirals(points, projection, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 5,
-    });
+    const fitted = fitTrackWithStraightsAndSpirals(points, projection);
     const longitudes = getContinuousLongitudes(fitted);
     const localPoints = fitted.map((point, index) => ({
       x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
@@ -180,22 +205,17 @@ describe("straight and spiral fitting", () => {
       );
     }));
 
-    expect(maximumDistanceFromChord).toBeLessThan(0.1);
-    expect(getMaximumRouteDeviation(points, fitted, projection)).toBeLessThanOrEqual(5);
+    expect(maximumDistanceFromChord).toBeGreaterThan(0.1);
   });
 
-  it("fits the Hillingdon clockwise ride with the default UI settings", () => {
+  it("fits the Hillingdon clockwise ride", () => {
     const track = parseGpx(hillingdonFixture);
     const projection = createTrackMeshData(track.points).projection;
 
-    const fitted = fitTrackWithStraightsAndSpirals(track.points, projection, defaultSpiralFitParameters);
+    const fitted = fitTrackWithStraightsAndSpirals(track.points, projection);
 
     expect(fitted[0]).toEqual(track.points[0]);
     expect(fitted.at(-1)).toEqual(track.points.at(-1));
-    expect(getMaximumRouteDeviation(track.points, fitted, projection)).toBeLessThanOrEqual(defaultSpiralFitParameters.maximumTranslationMeters);
-    expect(fitted.slice(1, -1).every((_point, index) =>
-      (getTrackPointTurnRadiusMeters(fitted, index + 1) ?? 0) >= defaultSpiralFitParameters.minimumRadiusMeters - 0.05,
-    )).toBe(true);
     expect(fitted.length).toBeGreaterThan(track.points.length);
   });
 });

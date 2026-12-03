@@ -5,15 +5,12 @@ import { createTrackMeshData } from "../src/trackGeometry";
 import {
   alignTrackPointsToRoads,
   applyDemElevations,
+  createTrackProposal,
   defaultTrackSmoothingOptions,
-  enforceMinimumPointSpacing,
-  enforceMinimumTurnRadius,
-  getObviousAnomalyCount,
-  getTrackPointTurnRadiusMeters,
+  getMappedRoadReversalDistances,
   removeObviousAnomalies,
   removeSmallestAreaPoints,
   smoothTrack,
-  smoothTrackGradients,
 } from "../src/trackSmoothing";
 
 const createTrack = (points: readonly TrackPoint[]): Track => Object.freeze({
@@ -57,7 +54,7 @@ describe("track smoothing", () => {
 
     const corrected = removeObviousAnomalies(points, [road], geometry.projection);
 
-    expect(getObviousAnomalyCount(points, [road], geometry.projection)).toBe(1);
+    expect(getMappedRoadReversalDistances(points, [road], geometry.projection)).toEqual([expect.closeTo(10, 0)]);
     expect(corrected).toEqual([points[0], points[1], points[3], points[4]]);
     expect(Object.isFrozen(corrected)).toBe(true);
   });
@@ -67,7 +64,7 @@ describe("track smoothing", () => {
     const geometry = createTrackMeshData(points);
     const road = makeRoad([[0, 0], [10, 0], [10, 1], [0, 1], [0, 10]], geometry.projection);
 
-    expect(getObviousAnomalyCount(points, [road], geometry.projection)).toBe(0);
+    expect(getMappedRoadReversalDistances(points, [road], geometry.projection)).toEqual([]);
     expect(removeObviousAnomalies(points, [road], geometry.projection)).toBe(points);
   });
 
@@ -87,14 +84,13 @@ describe("track smoothing", () => {
       makeRoad([[0, 2], [30, 2]], geometry.projection),
     ];
 
-    expect(getObviousAnomalyCount(points, roads, geometry.projection)).toBe(0);
+    expect(getMappedRoadReversalDistances(points, roads, geometry.projection)).toEqual([]);
     expect(removeObviousAnomalies(points, roads, geometry.projection)).toBe(points);
   });
 
   it("does not infer anomalies without mapped-road evidence", () => {
     const points = makePoints([[0, 0], [10, 0], [9, 0], [20, 0]]);
 
-    expect(getObviousAnomalyCount(points)).toBe(0);
     expect(removeObviousAnomalies(points)).toBe(points);
   });
 
@@ -108,85 +104,49 @@ describe("track smoothing", () => {
     ]);
   });
 
-  it("uses 3D triangle area when ranking candidate points", () => {
-    const northing = [0, 0];
-    for (let index = 1; index < 19; index += 1) {
-      const curvature = index === 18 ? 0.1 : index === 1 ? 1 : 3;
-      northing.push(2 * northing[index] - northing[index - 1] + curvature);
-    }
-    const points = northing.map((north, index) => ({
-      latitude: north / 111_320,
+
+  it("caps one-pass pruning at five-metre density and skips adjacent points", () => {
+    const points = Array.from({ length: 101 }, (_point, index) => Object.freeze({
+      latitude: 0,
       longitude: index / 111_320,
-      elevationMeters: index === 18 ? 10 : 0,
+      elevationMeters: 10,
     }));
 
-    const simplified = removeSmallestAreaPoints(points);
-    const removedIndices = points
-      .map((_point, index) => index)
-      .filter((index) => !simplified.includes(points[index]));
+    const pruned = removeSmallestAreaPoints(points);
+    const distance = getTrackSegmentDistanceMeters(points[0], points.at(-1)!);
 
-    expect(simplified).toHaveLength(points.length - 1);
-    expect(removedIndices).toEqual([1]);
-    expect(simplified).toContain(points[18]);
+    expect(pruned).toHaveLength(51);
+    expect(getTrackSegmentDistanceMeters(pruned[0], pruned.at(-1)!) / (pruned.length - 1)).toBeLessThanOrEqual(5);
+    expect(distance).toBeCloseTo(99.9, 0);
+    expect(pruned[0]).toBe(points[0]);
+    expect(pruned.at(-1)).toBe(points.at(-1));
+    const removedIndices = points.map((_point, index) => index).filter((index) => !pruned.includes(points[index]));
+    expect(removedIndices.every((index, position) => position === 0 || index - removedIndices[position - 1] > 1)).toBe(true);
   });
 
-  it("inserts evenly spaced linear points so every segment is shorter than ten metres", () => {
-    const metersPerDegree = (2 * Math.PI * 6_371_000) / 360;
-    const points = [
-      { latitude: 0, longitude: 0, elevationMeters: 10 },
-      { latitude: 0, longitude: 25 / metersPerDegree, elevationMeters: 35 },
-    ];
+  it("reaches the five-metre average when the non-adjacent removal cap allows it", () => {
+    const points = Array.from({ length: 31 }, (_point, index) => Object.freeze({
+      latitude: 0,
+      longitude: (index * 100 / 30) / 111_320,
+      elevationMeters: 10,
+    }));
 
-    const spaced = enforceMinimumPointSpacing(points);
+    const pruned = removeSmallestAreaPoints(points);
 
-    expect(spaced).toHaveLength(4);
-    expect(spaced.map((point) => point.elevationMeters)).toEqual([10, 18.333333333333332, 26.666666666666664, 35]);
-    expect(spaced.map((point) => point.longitude)).toEqual([
-      points[0].longitude,
-      points[0].longitude + (points[1].longitude - points[0].longitude) / 3,
-      points[0].longitude + (points[1].longitude - points[0].longitude) * 2 / 3,
-      points[1].longitude,
-    ]);
-    expect(spaced.slice(1).every((point, index) => getTrackSegmentDistanceMeters(spaced[index], point) < 10)).toBe(true);
-    expect(Object.isFrozen(spaced)).toBe(true);
-    expect(Object.isFrozen(spaced[1])).toBe(true);
-    expect(points).toHaveLength(2);
+    expect(pruned).toHaveLength(21);
+    expect(getTrackSegmentDistanceMeters(pruned[0], pruned.at(-1)!) / (pruned.length - 1)).toBeLessThanOrEqual(5);
   });
 
-  it("subdivides an exactly ten-metre segment and leaves shorter segments unchanged", () => {
-    const metersPerDegree = (2 * Math.PI * 6_371_000) / 360;
-    const exactlyTenMeters = [
-      { latitude: 0, longitude: 0, elevationMeters: 0 },
-      { latitude: 0, longitude: 10 / metersPerDegree, elevationMeters: 10 },
-    ];
-    const underTenMeters = [
-      { latitude: 0, longitude: 0, elevationMeters: 0 },
-      { latitude: 0, longitude: 9.9 / metersPerDegree, elevationMeters: 10 },
-    ];
+  it("reports mapped-road reversal locations by distance along the original route", () => {
+    const points = makePoints([[0, 0], [10, 0], [9, 0], [20, 0], [30, 0]]);
+    const geometry = createTrackMeshData(points);
+    const road = makeRoad([[0, 0], [30, 0]], geometry.projection);
 
-    const spacedTen = enforceMinimumPointSpacing(exactlyTenMeters);
-
-    expect(getTrackSegmentDistanceMeters(exactlyTenMeters[0], exactlyTenMeters[1])).toBeCloseTo(10, 10);
-    expect(spacedTen).toHaveLength(3);
-    expect(getTrackSegmentDistanceMeters(spacedTen[0], spacedTen[1])).toBeCloseTo(5, 6);
-    expect(getTrackSegmentDistanceMeters(spacedTen[1], spacedTen[2])).toBeCloseTo(5, 6);
-    expect(enforceMinimumPointSpacing(underTenMeters)).toBe(underTenMeters);
+    expect(getMappedRoadReversalDistances(points, [road], geometry.projection)[0]).toBeCloseTo(10, 0);
   });
 
-  it("keeps interpolated points on the short path across the International Date Line", () => {
-    const points = [
-      { latitude: 0, longitude: 179.9999, elevationMeters: 0 },
-      { latitude: 0, longitude: -179.9999, elevationMeters: 30 },
-    ];
 
-    const spaced = enforceMinimumPointSpacing(points);
-
-    expect(spaced).toHaveLength(4);
-    expect(Math.abs(spaced[1].longitude)).toBeCloseTo(180, 3);
-    expect(spaced.slice(1).every((point, index) => getTrackSegmentDistanceMeters(spaced[index], point) < 10)).toBe(true);
-  });
-
-  it("removes anomalies before applying selected elevation and route operations", () => {
+  it("removes mapped-road reversals before optional DEM elevation replacement", () => {
     const track = createTrack([
       { latitude: 0, longitude: 0, elevationMeters: 10 },
       { latitude: 0, longitude: 10 / 111_320, elevationMeters: 20 },
@@ -196,9 +156,9 @@ describe("track smoothing", () => {
     const geometry = createTrackMeshData(track.points);
     const road = makeRoad([[0, 0], [20, 0]], geometry.projection);
     const sampledLongitudes: number[] = [];
-    const options = Object.freeze({ ...defaultTrackSmoothingOptions, removeAnomalies: true, useDemElevations: true });
+    const options = Object.freeze({ ...defaultTrackSmoothingOptions, useDemElevations: true });
 
-    const corrected = smoothTrack(track, options, {
+    const proposal = createTrackProposal(track, options, {
       projection: geometry.projection,
       roads: [road],
       elevationAt: (_latitude, longitude) => {
@@ -207,60 +167,46 @@ describe("track smoothing", () => {
       },
     });
 
-    expect(sampledLongitudes).toHaveLength(3);
-    expect(corrected.points).toHaveLength(3);
-    expect(corrected.points.every((point) => point.elevationMeters === 100)).toBe(true);
+    expect(proposal.reversalDistancesMeters).toHaveLength(1);
+    expect(proposal.reversalDistancesMeters[0]).toBeCloseTo(10, 0);
+    expect(sampledLongitudes.length).toBeGreaterThan(2);
+    expect(proposal.track.points.every((point) => point.elevationMeters === 100)).toBe(true);
     expect(track.points).toHaveLength(4);
   });
 
-  it("aligns points to the closest road segment within its snap tolerance", () => {
-    const track = createTrack([
-      { latitude: 0, longitude: 0, elevationMeters: 20 },
-      { latitude: 0, longitude: 0.00005, elevationMeters: 20 },
-    ]);
+  it("fits sampled points inside a mapped six-metre road corridor", () => {
+    const track = createTrack(makePoints([[0, 0], [10, 4], [20, 0], [30, 4], [40, 0]]));
     const geometry = createTrackMeshData(track.points);
-    const scale = geometry.projection.sceneUnitsPerMeter;
-    const road = Object.freeze({
-      points: Object.freeze([
-        Object.freeze({ x: -20 * scale, z: 5 * scale }),
-        Object.freeze({ x: 20 * scale, z: 5 * scale }),
-      ]),
-      highway: "residential",
-      surface: "asphalt",
-      bounds: Object.freeze({ minX: -20 * scale, maxX: 20 * scale, minZ: 5 * scale, maxZ: 5 * scale }),
+    const road = makeRoad([[0, 0], [40, 0]], geometry.projection);
+    const proposed = smoothTrack(track, Object.freeze({ ...defaultTrackSmoothingOptions, alignToRoads: true }), {
+      projection: geometry.projection,
+      roads: [road],
     });
 
-    const aligned = alignTrackPointsToRoads(track.points, [road], geometry.projection);
-
-    expect(aligned[0].latitude).toBeCloseTo(5 / 111_320, 8);
-    expect(aligned[1].latitude).toBeCloseTo(5 / 111_320, 8);
-    expect(aligned[0].longitude).toBe(track.points[0].longitude);
-    expect(Object.isFrozen(aligned)).toBe(true);
+    expect(proposed.points.every((point) =>
+      Math.abs((point.latitude - geometry.projection.centerLatitude) * 111_320) <= 3.01,
+    )).toBe(true);
   });
 
-  it("leaves points alone when mapped roads are beyond the five-metre snap tolerance", () => {
-    const track = createTrack([
-      { latitude: 0, longitude: 0, elevationMeters: 20 },
-      { latitude: 0, longitude: 0.00005, elevationMeters: 20 },
-    ]);
+  it("snaps nearby points to mapped road centre-lines only when requested", () => {
+    const track = createTrack(makePoints([[0, 5], [10, 5], [20, 5], [30, 5]]));
     const geometry = createTrackMeshData(track.points);
-    const road = Object.freeze({
-      points: Object.freeze([
-        Object.freeze({ x: 0, z: 5.1 * geometry.projection.sceneUnitsPerMeter }),
-        Object.freeze({ x: 20 * geometry.projection.sceneUnitsPerMeter, z: 5.1 * geometry.projection.sceneUnitsPerMeter }),
-      ]),
-      highway: "residential",
-      surface: null,
-      bounds: Object.freeze({
-        minX: 0,
-        maxX: 20 * geometry.projection.sceneUnitsPerMeter,
-        minZ: 5.1 * geometry.projection.sceneUnitsPerMeter,
-        maxZ: 5.1 * geometry.projection.sceneUnitsPerMeter,
-      }),
-    });
+    const roads = [makeRoad([[0, 0], [30, 0]], geometry.projection)];
+    const context = { projection: geometry.projection, roads };
 
-    expect(alignTrackPointsToRoads(track.points, [road], geometry.projection)).toEqual(track.points);
+    const unchanged = createTrackProposal(track, defaultTrackSmoothingOptions, context).track;
+    const snapped = createTrackProposal(track, Object.freeze({ ...defaultTrackSmoothingOptions, alignToRoads: true }), context).track;
+    const directSnap = alignTrackPointsToRoads(track.points, roads, geometry.projection);
+    const tooFar = makePoints([[0, 5.1], [10, 5.1]]);
+
+    expect(defaultTrackSmoothingOptions.alignToRoads).toBe(false);
+    expect(unchanged.points.every((point) => Math.abs(point.latitude * 111_320) > 1)).toBe(true);
+    expect(snapped.points.every((point) => Math.abs(point.latitude * 111_320) < 0.1)).toBe(true);
+    expect(directSnap.map((point) => point.elevationMeters)).toEqual(track.points.map((point) => point.elevationMeters));
+    expect(alignTrackPointsToRoads(tooFar, roads, geometry.projection)).toBe(tooFar);
+    expect(Object.isFrozen(directSnap)).toBe(true);
   });
+
 
   it("substitutes DEM heights and fills missing samples along route distance", () => {
     const points = [0, 10, 20, 30, 40].map((east, index) => ({
@@ -291,93 +237,40 @@ describe("track smoothing", () => {
     expect(elevations.map((point) => point.elevationMeters)).toEqual([100, 701, 140]);
   });
 
-  it("rounds a sharp turn with inserted points on a three-metre-radius arc", () => {
-    const track = createTrack([
-      { latitude: 0, longitude: 0, elevationMeters: 50 },
-      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 50 },
-      { latitude: 10 / 111_320, longitude: 10 / 111_320, elevationMeters: 50 },
-    ]);
-    const projection = createTrackMeshData(track.points).projection;
-    const smoothed = enforceMinimumTurnRadius(track.points, projection);
 
-    expect(smoothed.length).toBeGreaterThan(track.points.length);
-    expect(smoothed.slice(1, -1).every((_point, index) =>
-      (getTrackPointTurnRadiusMeters(smoothed, index + 1) ?? 0) >= 3 - 1e-3,
-    )).toBe(true);
-    expect(smoothed[0]).toEqual(track.points[0]);
-    expect(smoothed[smoothed.length - 1]).toEqual(track.points[2]);
-  });
-
-  it("spreads a rounded turn across up to one third of each adjoining segment", () => {
-    const track = createTrack([
-      { latitude: 0, longitude: 0, elevationMeters: 50 },
-      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 50 },
-      { latitude: 10 / 111_320, longitude: 10 / 111_320, elevationMeters: 50 },
-    ]);
-    const projection = createTrackMeshData(track.points).projection;
-    const smoothed = enforceMinimumTurnRadius(track.points, projection);
-    const corner = track.points[1];
-
-    expect(getTrackSegmentDistanceMeters(corner, smoothed[1])).toBeCloseTo(10 / 3, 1);
-    expect(getTrackSegmentDistanceMeters(corner, smoothed[smoothed.length - 2])).toBeCloseTo(10 / 3, 1);
-    expect(getTrackPointTurnRadiusMeters(smoothed, 2)).toBeCloseTo(10 / 3, 1);
-  });
-
-  it("leaves a turn unchanged when one-third of its segments cannot fit the minimum radius", () => {
-    const track = createTrack([
-      { latitude: 0, longitude: 0, elevationMeters: 50 },
-      { latitude: 0, longitude: 8 / 111_320, elevationMeters: 50 },
-      { latitude: 8 / 111_320, longitude: 8 / 111_320, elevationMeters: 50 },
-    ]);
-
-    expect(enforceMinimumTurnRadius(track.points, createTrackMeshData(track.points).projection)).toBe(track.points);
-  });
-
-  it("spreads gradient transitions locally by adding points and preserves distant elevations", () => {
-    const points = [0, 10, 20, 30, 40, 50].map((east, index) => ({
-      latitude: 0,
-      longitude: east / 111_320,
-      elevationMeters: [100, 101, 101, 104, 105, 106][index],
-    }));
-    const smoothed = smoothTrackGradients(points);
-
-    expect(smoothed[0].elevationMeters).toBe(100);
-    expect(smoothed.length).toBeGreaterThan(points.length);
-    expect(smoothed[smoothed.length - 1].elevationMeters).toBeCloseTo(points[points.length - 1].elevationMeters, 8);
-    expect(smoothed.find((point) => Math.abs(point.longitude - points[points.length - 2].longitude) < 1e-10)?.elevationMeters)
-      .toBeCloseTo(points[points.length - 2].elevationMeters, 8);
-    expect(smoothed.some((point) => point.longitude !== points[0].longitude && point.longitude !== points[1].longitude)).toBe(true);
-    expect(Object.isFrozen(smoothed)).toBe(true);
-  });
-
-  it("uses up to one third of each adjoining segment for gradient transitions", () => {
-    const metersPerDegree = (2 * Math.PI * 6_371_000) / 360;
-    const points = [0, 30, 90].map((east, index) => ({
-      latitude: 0,
-      longitude: east / metersPerDegree,
-      elevationMeters: [100, 100, 130][index],
-    }));
-    const smoothed = smoothTrackGradients(points);
-
-    expect(smoothed.some((point) => Math.abs(point.longitude - 20 / metersPerDegree) < 1e-10)).toBe(true);
-    expect(smoothed.some((point) => Math.abs(point.longitude - 40 / metersPerDegree) < 1e-10)).toBe(true);
-  });
-
-  it("composes selected operations from immutable source points", () => {
+  it("runs Euler fitting by default and applies DEM heights only when selected", () => {
     const track = createTrack([
       { latitude: 0, longitude: 0, elevationMeters: 100 },
-      { latitude: 0.00001, longitude: 0.00001, elevationMeters: 110 },
-      { latitude: 0.00002, longitude: 0.00002, elevationMeters: 120 },
+      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 110 },
+      { latitude: 10 / 111_320, longitude: 10 / 111_320, elevationMeters: 120 },
     ]);
     const projection = createTrackMeshData(track.points).projection;
 
-    expect(smoothTrack(track, defaultTrackSmoothingOptions, { projection })).toBe(track);
+    const fitted = smoothTrack(track, defaultTrackSmoothingOptions, { projection });
+    expect(fitted.points.length).toBeGreaterThan(track.points.length);
+    expect(fitted.points[0]).toEqual(track.points[0]);
+    expect(fitted.points.at(-1)).toEqual(track.points.at(-1));
     const adjusted = smoothTrack(track, Object.freeze({ ...defaultTrackSmoothingOptions, useDemElevations: true }), {
       projection,
       elevationAt: () => 55,
     });
-    expect(adjusted.points.map((point) => point.elevationMeters)).toEqual([55, 55, 55]);
+    expect(adjusted.points.every((point) => point.elevationMeters === 55)).toBe(true);
     expect(track.points.map((point) => point.elevationMeters)).toEqual([100, 110, 120]);
+  });
+
+  it("approximates route altitude with a quadratic B-spline over distance", () => {
+    const track = createTrack([
+      { latitude: 0, longitude: 0, elevationMeters: 0 },
+      { latitude: 0, longitude: 10 / 111_320, elevationMeters: 10 },
+      { latitude: 0, longitude: 20 / 111_320, elevationMeters: 10 },
+    ]);
+    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
+      projection: createTrackMeshData(track.points).projection,
+    });
+
+    expect(proposal.track.points[0].elevationMeters).toBe(0);
+    expect(proposal.track.points[5].elevationMeters).toBeLessThan(10);
+    expect(proposal.track.points.at(-1)?.elevationMeters).toBe(10);
   });
 
   it("smoothly closes a nearby loop whose start and finish travel in the same direction", () => {
@@ -396,8 +289,7 @@ describe("track smoothing", () => {
     const track = createTrack(points);
     const projection = createTrackMeshData(track.points).projection;
 
-    const options = Object.freeze({ ...defaultTrackSmoothingOptions, minimumPointSpacing: true });
-    const smoothed = smoothTrack(track, options, { projection });
+    const smoothed = smoothTrack(track, defaultTrackSmoothingOptions, { projection });
     const start = smoothed.points[0];
     const finish = smoothed.points.at(-1)!;
     const startTangent = {
@@ -426,63 +318,29 @@ describe("track smoothing", () => {
   it("leaves open routes and loops with opposing end directions unchanged", () => {
     const open = createTrack(makePoints([[0, 0], [10, 0], [20, 0], [30, 0]]));
     const opposing = createTrack(makePoints([[0, 0], [10, 0], [0, 1]]));
-    const options = Object.freeze({ ...defaultTrackSmoothingOptions, minimumPointSpacing: true });
-
-    expect(smoothTrack(open, options, {
+    expect(smoothTrack(open, defaultTrackSmoothingOptions, {
       projection: createTrackMeshData(open.points).projection,
     }).points.at(-1)).toEqual(open.points.at(-1));
-    expect(smoothTrack(opposing, options, {
+    expect(smoothTrack(opposing, defaultTrackSmoothingOptions, {
       projection: createTrackMeshData(opposing.points).projection,
     }).points.at(-1)).toEqual(opposing.points.at(-1));
   });
 
-  it("applies the spiral fit after earlier route corrections", () => {
+  it("always applies an Euler fit while preserving route endpoints", () => {
     const track = createTrack([
       { latitude: 0, longitude: 0, elevationMeters: 10 },
       { latitude: 0, longitude: 30 / 111_320, elevationMeters: 20 },
       { latitude: 30 / 111_320, longitude: 30 / 111_320, elevationMeters: 30 },
     ]);
     const projection = createTrackMeshData(track.points).projection;
-    const options = Object.freeze({
-      ...defaultTrackSmoothingOptions,
-      fitStraightsAndSpirals: true,
-    });
-
-    const fitted = smoothTrack(track, options, { projection }, {
-      maximumTranslationMeters: 5,
-      minimumRadiusMeters: 3,
-    });
+    const fitted = smoothTrack(track, defaultTrackSmoothingOptions, { projection });
 
     expect(fitted.points.length).toBeGreaterThan(track.points.length);
     expect(fitted.points[0]).toEqual(track.points[0]);
     expect(fitted.points.at(-1)).toEqual(track.points.at(-1));
-    expect(fitted.points.slice(1, -1).every((_point, index) =>
-      (getTrackPointTurnRadiusMeters(fitted.points, index + 1) ?? 0) >= 3 - 0.05,
-    )).toBe(true);
     expect(Object.isFrozen(fitted.points)).toBe(true);
   });
 
-  it("applies minimum spacing after shape-preserving pruning", () => {
-    const points = Array.from({ length: 21 }, (_point, index) => ({
-      latitude: 0,
-      longitude: (index * 10) / 111_320,
-      elevationMeters: 10,
-    }));
-    const track = createTrack(points);
-    const options = Object.freeze({
-      ...defaultTrackSmoothingOptions,
-      simplifyByTriangleArea: true,
-      minimumPointSpacing: true,
-    });
-    const projection = createTrackMeshData(track.points).projection;
-    const pruned = removeSmallestAreaPoints(track.points);
-
-    const smoothed = smoothTrack(track, options, { projection });
-
-    expect(smoothed.points).toEqual(enforceMinimumPointSpacing(pruned));
-    expect(smoothed.points.slice(1).every((point, index) => getTrackSegmentDistanceMeters(smoothed.points[index], point) < 10)).toBe(true);
-    expect(track.points).toHaveLength(21);
-  });
 
   it("reuses an anchor projection so changed route points remain in the same scene frame", () => {
     const original = createTrackMeshData([

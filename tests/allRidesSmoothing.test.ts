@@ -1,14 +1,11 @@
 // @vitest-environment happy-dom
 
 import { describe, expect, it } from "vitest";
-import { getTrackSegmentDistanceMeters, parseGpx, type Track } from "../src/gpx";
-import { analyzeRouteFit } from "../src/routeFitDiagnostics";
+import { getTrackSegmentDistanceMeters, parseGpx } from "../src/gpx";
 import {
-  automaticTrackSmoothingOptions,
+  defaultTrackSmoothingOptions,
   smoothTrack,
-  type TrackSmoothingOptions,
 } from "../src/trackSmoothing";
-import { defaultSpiralFitParameters, SpiralFitError } from "../src/trackSpiralFit";
 import { createTrackMeshData } from "../src/trackGeometry";
 
 const rideFixtures = Object.entries(import.meta.glob<string>("../rides/*.{gpx,xml}", {
@@ -17,7 +14,7 @@ const rideFixtures = Object.entries(import.meta.glob<string>("../rides/*.{gpx,xm
   import: "default",
 })).sort(([first], [second]) => first.localeCompare(second));
 
-describe("offline automatic route proposals for bundled rides", () => {
+describe("offline route proposals for bundled rides", () => {
   it("includes every GPX/XML route fixture", () => {
     expect(rideFixtures.length).toBeGreaterThan(0);
   });
@@ -30,24 +27,7 @@ describe("offline automatic route proposals for bundled rides", () => {
       const sourcePoints = source.points;
       const sourceSnapshot = sourcePoints.map((point) => ({ ...point }));
       const projection = createTrackMeshData(sourcePoints).projection;
-      let options: TrackSmoothingOptions = automaticTrackSmoothingOptions;
-      let proposed: Track;
-
-      try {
-        proposed = smoothTrack(source, options, { projection }, defaultSpiralFitParameters);
-      } catch (error) {
-        if (!(error instanceof SpiralFitError)) throw error;
-        options = Object.freeze({ ...options, fitStraightsAndSpirals: false });
-        proposed = smoothTrack(source, options, { projection }, defaultSpiralFitParameters);
-      }
-
-      const diagnostics = analyzeRouteFit(sourcePoints, proposed.points, {
-        projection,
-        sampleSpacingMeters: 10,
-      });
-      if (diagnostics.lengthChangePercent === null) {
-        throw new Error(`${fileName} has no measurable route length`);
-      }
+      const proposed = smoothTrack(source, defaultTrackSmoothingOptions, { projection });
 
       expect(proposed.points.length, fileName).toBeGreaterThanOrEqual(2);
       const startDisplacement = getTrackSegmentDistanceMeters(sourcePoints[0], proposed.points[0]);
@@ -64,12 +44,10 @@ describe("offline automatic route proposals for bundled rides", () => {
         Number.isFinite(longitude) && Math.abs(longitude) <= 180 &&
         Number.isFinite(elevationMeters),
       ), fileName).toBe(true);
-      expect(diagnostics.maximumPointSpacingMeters, fileName).toBeLessThan(10);
-      expect(Number.isFinite(diagnostics.sourceDeviationMaximumMeters), fileName).toBe(true);
-      expect(diagnostics.sourceDeviationMaximumMeters, `${fileName} must stay within the 10 m route-deviation limit`)
-        .toBeLessThan(10);
-      expect(Number.isFinite(diagnostics.lengthChangePercent), fileName).toBe(true);
-      expect(Math.abs(diagnostics.lengthChangePercent), fileName).toBeLessThan(1);
+      for (let index = 1; index < proposed.points.length; index += 1) {
+        expect(getTrackSegmentDistanceMeters(proposed.points[index - 1], proposed.points[index]), fileName)
+          .toBeLessThan(10);
+      }
       expect(source.points).toBe(sourcePoints);
       expect(sourcePoints).toEqual(sourceSnapshot);
       expect(Object.isFrozen(proposed.points), fileName).toBe(true);

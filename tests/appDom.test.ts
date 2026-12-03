@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it } from "vitest";
-import { renderAnomalyHelp, renderRideControls, renderSpiralFitControls } from "../src/appDom";
+import { renderReversalSummary, renderRideControls } from "../src/appDom";
 import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
@@ -31,20 +31,6 @@ const createElements = () => {
   };
 };
 
-const createSpiralFitElements = () => {
-  document.body.innerHTML = `
-    <input id="maximum-translation" type="range" />
-    <output id="maximum-translation-value"></output>
-    <input id="minimum-radius" type="range" />
-    <output id="minimum-radius-value"></output>
-  `;
-  return {
-    maximumTranslation: document.querySelector<HTMLInputElement>("#maximum-translation")!,
-    maximumTranslationValue: document.querySelector<HTMLOutputElement>("#maximum-translation-value")!,
-    minimumRadius: document.querySelector<HTMLInputElement>("#minimum-radius")!,
-    minimumRadiusValue: document.querySelector<HTMLOutputElement>("#minimum-radius-value")!,
-  };
-};
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -119,57 +105,30 @@ describe("Ride control DOM rendering", () => {
   });
 });
 
-describe("anomaly help popup", () => {
-  it("reports how many original points will be removed accessibly", () => {
-    const help = document.createElement("span");
+describe("mapped-road reversal summary", () => {
+  it("shows the count and hoverable route distances accessibly", () => {
+    const summary = document.createElement("div");
+    const count = document.createElement("span");
+    const information = document.createElement("span");
 
-    renderAnomalyHelp(help, 4);
+    renderReversalSummary(summary, count, information, false, true, [1250, 3400]);
 
-    expect(help.title).toContain("4 points");
-    expect(help.title).toContain("original GPX");
-    expect(help.title).toContain("one by one");
-    expect(help.getAttribute("aria-label")).toContain("4 points detected before removal");
+    expect(summary.hidden).toBe(false);
+    expect(count.textContent).toBe("2 locations");
+    expect(information.title).toContain("1.25 km");
+    expect(information.title).toContain("3.40 km");
+    expect(information.getAttribute("aria-label")).toContain("2 locations");
 
-    renderAnomalyHelp(help, 0);
-    expect(help.title).toContain("0 points would be removed");
-  });
-});
+    renderReversalSummary(summary, count, information, false, true, []);
+    expect(count.textContent).toBe("0 locations");
+    expect(information.title).toContain("No mapped-road reversal locations");
 
-describe("straight and spiral fit controls", () => {
-  it("shows settings and disables the sliders while the fit option is selected", () => {
-    const controls = createSpiralFitElements();
-    const loaded = updateApp(createAppModel(), {
-      type: "TrackParsed",
-      requestId: 0,
-      track,
-      fileName: "route.gpx",
-    });
-    const changed = updateApp(loaded.model, {
-      type: "TrackSmoothingParameterChanged",
-      parameter: "maximumTranslationMeters",
-      value: 8,
-    });
+    renderReversalSummary(summary, count, information, false, false, []);
+    expect(count.textContent).toBe("Unavailable");
+    expect(information.title).toContain("Mapped roads were unavailable");
 
-    renderSpiralFitControls(controls, viewApp(changed.model));
-    expect(controls.maximumTranslation.value).toBe("8");
-    expect(controls.maximumTranslationValue.textContent).toBe("8 m");
-    expect(controls.maximumTranslation.disabled).toBe(false);
-    expect(controls.minimumRadius.disabled).toBe(false);
-
-    const enabled = updateApp(changed.model, {
-      type: "TrackSmoothingOptionChanged",
-      option: "fitStraightsAndSpirals",
-      enabled: true,
-    });
-    renderSpiralFitControls(controls, viewApp(enabled.model));
-    expect(controls.maximumTranslation.disabled).toBe(true);
-    expect(controls.minimumRadius.disabled).toBe(true);
-
-    const ignoredEdit = updateApp(enabled.model, {
-      type: "TrackSmoothingParameterChanged",
-      parameter: "maximumTranslationMeters",
-      value: 12,
-    });
-    expect(ignoredEdit.model).toBe(enabled.model);
+    renderReversalSummary(summary, count, information, true, null, []);
+    expect(summary.hidden).toBe(true);
+    expect(count.textContent).toBe("Checking…");
   });
 });

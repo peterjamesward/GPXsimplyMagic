@@ -1,18 +1,23 @@
 import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gpx";
 import type { OpenStreetMapRoad } from "./openStreetMap";
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
+import { createQuadraticElevationBSpline } from "./elevationSpline";
 import {
-  defaultSpiralFitParameters,
   fitTrackWithStraightsAndSpirals,
-  type SpiralFitParameters,
+  type RoadSpatialIndex,
 } from "./trackSpiralFit";
 
-export type TrackSmoothingOption = "removeAnomalies" | "simplifyByTriangleArea" | "minimumPointSpacing" | "alignToRoads" | "useDemElevations" | "minimumTurnRadius" | "fitStraightsAndSpirals" | "smoothGradient";
+export type TrackSmoothingOption = "alignToRoads" | "useDemElevations";
 export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
   roads?: readonly OpenStreetMapRoad[];
   elevationAt?: (latitude: number, longitude: number) => number | null;
+}>;
+export type TrackSmoothingResult = Readonly<{
+  track: Track;
+  reversalAnalysisAvailable: boolean;
+  reversalDistancesMeters: readonly number[];
 }>;
 
 type LocalPoint = Readonly<{ x: number; z: number; elevationMeters: number }>;
@@ -23,9 +28,6 @@ type RoadSegment = Readonly<Bounds & {
   distanceAlongRoadMeters: number;
   start: Readonly<{ x: number; z: number }>;
   end: Readonly<{ x: number; z: number }>;
-  bridge: boolean;
-  tunnel: boolean;
-  layer: number | null;
   centerX: number;
   centerZ: number;
 }>;
@@ -38,53 +40,19 @@ type RoadProgressMatch = Readonly<{
   distanceMeters: number;
 }>;
 type RoadProgressIndex = (point: Readonly<{ x: number; z: number }>) => RoadProgressMatch | null;
-export type RoadSpatialMatch = Readonly<{
-  x: number;
-  z: number;
-  distanceMeters: number;
-  bridge: boolean;
-  tunnel: boolean;
-  layer: number | null;
-  directionAlignment: number;
-}>;
-export type RoadSpatialIndex = (
-  point: Readonly<{ x: number; z: number }>,
-  maximumDistanceMeters?: number,
-  direction?: Readonly<{ x: number; z: number }>,
-) => RoadSpatialMatch | null;
 
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
-  removeAnomalies: false,
-  simplifyByTriangleArea: false,
-  minimumPointSpacing: false,
   alignToRoads: false,
   useDemElevations: false,
-  minimumTurnRadius: false,
-  fitStraightsAndSpirals: false,
-  smoothGradient: false,
 });
 
-export const automaticTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
-  removeAnomalies: true,
-  simplifyByTriangleArea: true,
-  minimumPointSpacing: true,
-  alignToRoads: true,
-  useDemElevations: true,
-  minimumTurnRadius: false,
-  fitStraightsAndSpirals: true,
-  smoothGradient: true,
-});
-
-export const minimumTurnRadiusMeters = 3;
-export const maximumPointSpacingMeters = 10;
-export const smoothingSegmentFraction = 1 / 3;
-export const triangleAreaRemovalFraction = 0.05;
-
+export const maximumAveragePointSpacingMeters = 5;
 const roadSnapDistanceMeters = 5;
 const roadLeafSize = 12;
 const maximumDemInterpolationGapMeters = 100;
 const earthMetersPerDegree = 111_320;
 const anomalyRoadReturnToleranceMeters = 1;
+const roadReversalSearchRadiusMeters = 5;
 const maximumLoopClosureGapMeters = 20;
 const maximumLoopClosureGapFraction = 0.1;
 const loopEndpointLookaheadMeters = 5;
@@ -128,8 +96,14 @@ const triangleArea3d = (previous: LocalPoint, current: LocalPoint, next: LocalPo
 };
 
 export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
-  const maximumRemovals = Math.floor(points.length * triangleAreaRemovalFraction);
-  if (points.length < 3 || maximumRemovals === 0) return points;
+  if (points.length < 3) return points;
+
+  const totalDistanceMeters = points.slice(1).reduce(
+    (total, point, index) => total + getTrackSegmentDistanceMeters(points[index], point),
+    0,
+  );
+  const targetPointCount = Math.max(2, Math.ceil(totalDistanceMeters / maximumAveragePointSpacingMeters) + 1);
+  if (points.length <= targetPointCount) return points;
 
   const longitudes = getContinuousLongitudes(points);
   const centerLatitude = points.reduce((total, point) => total + point.latitude, 0) / points.length;
@@ -140,60 +114,22 @@ export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonl
     z: (point.latitude - centerLatitude) * earthMetersPerDegree,
     elevationMeters: point.elevationMeters,
   }));
+  const maximumRemovals = points.length - targetPointCount;
   const candidates = points.slice(1, -1)
-    .map((_point, index) => {
-      const pointIndex = index + 1;
-      return Object.freeze({
-        index: pointIndex,
-        area: triangleArea3d(localPoints[pointIndex - 1], localPoints[pointIndex], localPoints[pointIndex + 1]),
-      });
-    })
-    .sort((left, right) => left.area - right.area || left.index - right.index);
-  const removedIndices = new Set<number>();
-
+    .map((_point, index) => index + 1)
+    .map((index) => Object.freeze({
+      index,
+      area: triangleArea3d(localPoints[index - 1], localPoints[index], localPoints[index + 1]),
+    }))
+    .sort((first, second) => first.area - second.area || first.index - second.index);
+  const removed = new Set<number>();
   for (const candidate of candidates) {
-    if (removedIndices.size >= maximumRemovals) break;
-    if (!removedIndices.has(candidate.index - 1) && !removedIndices.has(candidate.index + 1)) {
-      removedIndices.add(candidate.index);
-    }
+    if (removed.size >= maximumRemovals) break;
+    if (!removed.has(candidate.index - 1) && !removed.has(candidate.index + 1)) removed.add(candidate.index);
   }
-
-  return removedIndices.size === 0
+  return removed.size === 0
     ? points
-    : Object.freeze(points.filter((_point, index) => !removedIndices.has(index)));
-};
-
-export const enforceMinimumPointSpacing = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
-  if (points.length < 2) return points;
-
-  const spaced: TrackPoint[] = [points[0]];
-  let insertedPoints = false;
-  for (let index = 1; index < points.length; index += 1) {
-    const start = points[index - 1];
-    const end = points[index];
-    const segmentLength = getTrackSegmentDistanceMeters(start, end);
-    const subdivisions = Math.floor((segmentLength + 1e-9) / maximumPointSpacingMeters) + 1;
-    if (subdivisions > 1) insertedPoints = true;
-
-    const rawLongitudeDelta = end.longitude - start.longitude;
-    const longitudeDelta = rawLongitudeDelta >= 180
-      ? rawLongitudeDelta - 360
-      : rawLongitudeDelta < -180
-        ? rawLongitudeDelta + 360
-        : rawLongitudeDelta;
-    for (let part = 1; part < subdivisions; part += 1) {
-      const ratio = part / subdivisions;
-      const longitude = start.longitude + longitudeDelta * ratio;
-      spaced.push(Object.freeze({
-        latitude: start.latitude + (end.latitude - start.latitude) * ratio,
-        longitude: longitude < -180 || longitude > 180 ? normalizeLongitude(longitude) : longitude,
-        elevationMeters: start.elevationMeters + (end.elevationMeters - start.elevationMeters) * ratio,
-      }));
-    }
-    spaced.push(end);
-  }
-
-  return insertedPoints ? Object.freeze(spaced) : points;
+    : Object.freeze(points.filter((_point, index) => !removed.has(index)));
 };
 
 const toLocalRoadPoint = (point: Readonly<{ x: number; z: number }>, projection: TrackProjection) => Object.freeze({
@@ -248,9 +184,6 @@ const createRoadTree = (roads: readonly OpenStreetMapRoad[], projection: TrackPr
         distanceAlongRoadMeters,
         start,
         end,
-        bridge: road.bridge ?? false,
-        tunnel: road.tunnel ?? false,
-        layer: road.layer ?? null,
         minX: Math.min(start.x, end.x),
         maxX: Math.max(start.x, end.x),
         minZ: Math.min(start.z, end.z),
@@ -268,7 +201,7 @@ const findUniqueRoadProgress = (
   point: Readonly<{ x: number; z: number }>,
   tree: RoadNode,
 ): RoadProgressMatch | null => {
-  const maximumDistanceSquared = roadSnapDistanceMeters * roadSnapDistanceMeters;
+  const maximumDistanceSquared = roadReversalSearchRadiusMeters * roadReversalSearchRadiusMeters;
   const closestByRoad = new Map<number, Readonly<{
     distanceSquared: number;
     distanceAlongRoadMeters: number;
@@ -336,14 +269,19 @@ const analyzeAnomalies = (
   points: readonly TrackPoint[],
   roads: readonly OpenStreetMapRoad[],
   projection: TrackProjection,
-): Readonly<{ retainedIndices: readonly number[]; removedCount: number }> => {
+): Readonly<{ retainedIndices: readonly number[]; reversalDistancesMeters: readonly number[] }> => {
   if (points.length < 3 || roads.length === 0) {
-    return { retainedIndices: Object.freeze([]), removedCount: 0 };
+    return { retainedIndices: Object.freeze(points.map((_point, index) => index)), reversalDistancesMeters: Object.freeze([]) };
   }
 
+  const cumulativeDistances = [0];
+  for (let index = 1; index < points.length; index += 1) {
+    cumulativeDistances.push(cumulativeDistances[index - 1] + getTrackSegmentDistanceMeters(points[index - 1], points[index]));
+  }
   const findRoadProgress = createRoadProgressIndex(roads, projection);
   const roadMatches = points.map((point) => findRoadProgress(toLocalPoint(point, projection)));
   const removedIndices = new Set<number>();
+  const reversalDistancesMeters = new Set<number>();
 
   for (let startIndex = 0; startIndex < points.length; startIndex += 1) {
     const startMatch = roadMatches[startIndex];
@@ -354,6 +292,7 @@ const analyzeAnomalies = (
     if (endIndex > startIndex + 1 && endMatch !== undefined && endMatch !== null &&
       endMatch.roadIndex === startMatch.roadIndex &&
       Math.abs(endMatch.distanceAlongRoadMeters - startMatch.distanceAlongRoadMeters) <= anomalyRoadReturnToleranceMeters) {
+      reversalDistancesMeters.add(cumulativeDistances[startIndex]);
       for (let index = startIndex + 1; index < endIndex; index += 1) removedIndices.add(index);
       startIndex = endIndex;
     }
@@ -392,7 +331,10 @@ const analyzeAnomalies = (
         : currentMatch.distanceAlongRoadMeters <= startProgress;
       if (hasReturned) {
         const startPosition = retainedIndices.lastIndexOf(backtrackStartIndex);
-        if (startPosition >= 0) retainedIndices.splice(startPosition + 1);
+        if (startPosition >= 0) {
+          reversalDistancesMeters.add(cumulativeDistances[backtrackStartIndex]);
+          retainedIndices.splice(startPosition + 1);
+        }
         retainedIndices.push(index);
         backtrackStartIndex = null;
         continue;
@@ -401,14 +343,17 @@ const analyzeAnomalies = (
     retainedIndices.push(index);
   }
 
-  return Object.freeze({ retainedIndices: Object.freeze(retainedIndices), removedCount: points.length - retainedIndices.length });
+  return Object.freeze({
+    retainedIndices: Object.freeze(retainedIndices),
+    reversalDistancesMeters: Object.freeze([...reversalDistancesMeters].sort((first, second) => first - second)),
+  });
 };
 
-export const getObviousAnomalyCount = (
+export const getMappedRoadReversalDistances = (
   points: readonly TrackPoint[],
-  roads: readonly OpenStreetMapRoad[] = [],
-  projection?: TrackProjection,
-): number => projection === undefined ? 0 : analyzeAnomalies(points, roads, projection).removedCount;
+  roads: readonly OpenStreetMapRoad[],
+  projection: TrackProjection,
+): readonly number[] => analyzeAnomalies(points, roads, projection).reversalDistancesMeters;
 
 export const removeObviousAnomalies = (
   points: readonly TrackPoint[],
@@ -417,7 +362,7 @@ export const removeObviousAnomalies = (
 ): readonly TrackPoint[] => {
   if (projection === undefined) return points;
   const result = analyzeAnomalies(points, roads, projection);
-  return result.removedCount === 0
+  return result.retainedIndices.length === points.length
     ? points
     : Object.freeze(result.retainedIndices.map((index) => points[index]));
 };
@@ -427,8 +372,8 @@ const nearestRoadPoint = (
   tree: RoadNode,
   maximumDistance: number,
   direction?: Readonly<{ x: number; z: number }>,
-): Omit<RoadSpatialMatch, "distanceMeters"> | null => {
-  let nearest: Omit<RoadSpatialMatch, "distanceMeters"> | null = null;
+): Readonly<{ x: number; z: number }> | null => {
+  let nearest: Readonly<{ x: number; z: number }> | null = null;
   let nearestDistanceSquared = maximumDistance * maximumDistance;
   let nearestIndex = Number.POSITIVE_INFINITY;
   let nearestDirectionAlignment = -1;
@@ -455,10 +400,6 @@ const nearestRoadPoint = (
             (directionAlignment === nearestDirectionAlignment && segment.index < nearestIndex)))) {
           nearest = Object.freeze({
             ...candidate,
-            bridge: segment.bridge,
-            tunnel: segment.tunnel,
-            layer: segment.layer,
-            directionAlignment,
           });
           nearestDistanceSquared = distanceSquared;
           nearestIndex = segment.index;
@@ -496,112 +437,29 @@ export const createRoadSpatialIndex = (
   };
 };
 
+const snapPointsToRoads = (
+  points: readonly TrackPoint[],
+  projection: TrackProjection,
+  findRoad: RoadSpatialIndex,
+): readonly TrackPoint[] => {
+  let changed = false;
+  const adjusted = points.map((point) => {
+    const local = toLocalPoint(point, projection);
+    const road = findRoad(local, roadSnapDistanceMeters);
+    if (road === null || Math.hypot(road.x - local.x, road.z - local.z) <= 1e-6) return point;
+    changed = true;
+    return fromLocalPoint({ ...local, x: road.x, z: road.z }, projection);
+  });
+  return changed ? Object.freeze(adjusted) : points;
+};
+
 export const alignTrackPointsToRoads = (
   points: readonly TrackPoint[],
   roads: readonly OpenStreetMapRoad[],
   projection: TrackProjection,
 ): readonly TrackPoint[] => {
-  const findRoad = createRoadSpatialIndex(roads, projection);
-  const adjusted = points.map((point) => {
-    const local = toLocalPoint(point, projection);
-    const roadPoint = findRoad(local, roadSnapDistanceMeters);
-    if (roadPoint === null || roadPoint.distanceMeters <= 1e-6) return point;
-    return fromLocalPoint({ ...local, x: roadPoint.x, z: roadPoint.z }, projection);
-  });
-  return Object.freeze(adjusted);
-};
-
-const circumradius = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
-  const firstLength = Math.hypot(current.x - previous.x, current.z - previous.z);
-  const secondLength = Math.hypot(next.x - current.x, next.z - current.z);
-  const chordLength = Math.hypot(next.x - previous.x, next.z - previous.z);
-  const twiceArea = Math.abs(
-    (current.x - previous.x) * (next.z - previous.z) - (current.z - previous.z) * (next.x - previous.x),
-  );
-  if (twiceArea < 1e-9) {
-    const directionDot = (current.x - previous.x) * (next.x - current.x) +
-      (current.z - previous.z) * (next.z - current.z);
-    return directionDot >= 0 ? Number.POSITIVE_INFINITY : 0;
-  }
-  return (firstLength * secondLength * chordLength) / (2 * twiceArea);
-};
-
-export const getTrackPointTurnRadiusMeters = (points: readonly TrackPoint[], index: number): number | null => {
-  if (index <= 0 || index >= points.length - 1) return null;
-  const projection = {
-    centerLatitude: points[index].latitude,
-    centerLongitude: points[index].longitude,
-    longitudeScale: -Math.cos((points[index].latitude * Math.PI) / 180),
-    sceneUnitsPerMeter: 1,
-  };
-  return circumradius(toLocalPoint(points[index - 1], projection), toLocalPoint(points[index], projection), toLocalPoint(points[index + 1], projection));
-};
-
-export const enforceMinimumTurnRadius = (
-  points: readonly TrackPoint[],
-  projection: TrackProjection,
-  minimumRadius = minimumTurnRadiusMeters,
-): readonly TrackPoint[] => {
-  if (points.length < 3 || !Number.isFinite(minimumRadius) || minimumRadius <= 0) return points;
-  const local = points.map((point) => toLocalPoint(point, projection));
-  const corners = new Map<number, Readonly<{ points: readonly LocalPoint[] }>>();
-  for (let index = 1; index < local.length - 1; index += 1) {
-    const previous = local[index - 1];
-    const current = local[index];
-    const next = local[index + 1];
-    const incomingLength = Math.hypot(current.x - previous.x, current.z - previous.z);
-    const outgoingLength = Math.hypot(next.x - current.x, next.z - current.z);
-    if (incomingLength <= 1e-6 || outgoingLength <= 1e-6) continue;
-    const incoming = { x: (current.x - previous.x) / incomingLength, z: (current.z - previous.z) / incomingLength };
-    const outgoing = { x: (next.x - current.x) / outgoingLength, z: (next.z - current.z) / outgoingLength };
-    const cross = incoming.x * outgoing.z - incoming.z * outgoing.x;
-    const turn = Math.atan2(cross, incoming.x * outgoing.x + incoming.z * outgoing.z);
-    if (Math.abs(turn) < 1e-3 || Math.abs(turn) >= Math.PI - 1e-3) continue;
-
-    const tangentDistance = Math.min(incomingLength, outgoingLength) * smoothingSegmentFraction;
-    const minimumRadiusTangentDistance = minimumRadius * Math.tan(Math.abs(turn) / 2);
-    if (minimumRadiusTangentDistance > tangentDistance) continue;
-    const radius = tangentDistance / Math.tan(Math.abs(turn) / 2);
-    const entry = {
-      x: current.x - incoming.x * tangentDistance,
-      z: current.z - incoming.z * tangentDistance,
-    };
-    const turnDirection = Math.sign(turn);
-    const center = {
-      x: entry.x - incoming.z * turnDirection * radius,
-      z: entry.z + incoming.x * turnDirection * radius,
-    };
-    const startAngle = Math.atan2(entry.z - center.z, entry.x - center.x);
-    const arcLength = radius * Math.abs(turn);
-    const arcSegments = Math.max(2, Math.ceil(arcLength));
-    const entryFraction = 1 - tangentDistance / incomingLength;
-    const exitFraction = tangentDistance / outgoingLength;
-    const entryElevation = previous.elevationMeters + (current.elevationMeters - previous.elevationMeters) * entryFraction;
-    const exitElevation = current.elevationMeters + (next.elevationMeters - current.elevationMeters) * exitFraction;
-    const arcPoints = Array.from({ length: arcSegments + 1 }, (_unused, arcIndex): LocalPoint => {
-      const progress = arcIndex / arcSegments;
-      const angle = startAngle + turn * progress;
-      return Object.freeze({
-        x: center.x + Math.cos(angle) * radius,
-        z: center.z + Math.sin(angle) * radius,
-        elevationMeters: entryElevation + (exitElevation - entryElevation) * progress,
-      });
-    });
-    corners.set(index, Object.freeze({ points: Object.freeze(arcPoints) }));
-  }
-
-  if (corners.size === 0) return points;
-  const smoothed: TrackPoint[] = [points[0]];
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const corner = corners.get(index);
-    if (corner === undefined) {
-      smoothed.push(points[index]);
-    } else {
-      smoothed.push(...corner.points.map((point) => fromLocalPoint(point, projection)));
-    }
-  }
-  smoothed.push(points[points.length - 1]);
-  return Object.freeze(smoothed);
+  if (roads.length === 0) return points;
+  return snapPointsToRoads(points, projection, createRoadSpatialIndex(roads, projection));
 };
 
 const routeDistances = (points: readonly TrackPoint[]): readonly number[] => {
@@ -610,6 +468,19 @@ const routeDistances = (points: readonly TrackPoint[]): readonly number[] => {
     distances[index] = distances[index - 1] + getTrackSegmentDistanceMeters(points[index - 1], points[index]);
   }
   return distances;
+};
+
+const smoothRouteElevations = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
+  if (points.length === 0) return points;
+  const distances = routeDistances(points);
+  const elevationAtDistance = createQuadraticElevationBSpline(
+    distances,
+    points.map(({ elevationMeters }) => elevationMeters),
+  );
+  return Object.freeze(points.map((point, index) => Object.freeze({
+    ...point,
+    elevationMeters: elevationAtDistance(distances[index]),
+  })));
 };
 
 const localPointAtDistance = (
@@ -688,8 +559,12 @@ const adjustEndpoint = (
   });
 };
 
-const closeLoopRoute = (points: readonly TrackPoint[], projection: TrackProjection): readonly TrackPoint[] => {
-  if (!isLoopRoute(points, projection)) return points;
+const closeLoopRoute = (
+  points: readonly TrackPoint[],
+  projection: TrackProjection,
+  shouldClose = isLoopRoute(points, projection),
+): readonly TrackPoint[] => {
+  if (!shouldClose) return points;
   const local = points.map((point) => toLocalPoint(point, projection));
   const distances = routeDistances(points);
   const totalDistance = distances[distances.length - 1];
@@ -745,7 +620,8 @@ const closeLoopRoute = (points: readonly TrackPoint[], projection: TrackProjecti
     sampleDistances.add(distance);
     sampleDistances.add(totalDistance - distance);
   }
-  const adjusted = [...sampleDistances].sort((first, second) => first - second).map((distance) => {
+  const adjustedDistances = [...sampleDistances].sort((first, second) => first - second);
+  const adjusted = adjustedDistances.map((distance) => {
     const point = sourcePointAtDistance.get(distance) ?? localPointAtDistance(local, distances, distance);
     const distanceFromStart = distance;
     if (distanceFromStart <= adjustmentLength) {
@@ -768,6 +644,18 @@ const closeLoopRoute = (points: readonly TrackPoint[], projection: TrackProjecti
       );
     }
     return point;
+  });
+  const startStep = adjustedDistances[1];
+  const endStep = totalDistance - adjustedDistances[adjustedDistances.length - 2];
+  adjusted[1] = Object.freeze({
+    x: closurePoint.x + targetTangent.x * startStep,
+    z: closurePoint.z + targetTangent.z * startStep,
+    elevationMeters: closurePoint.elevationMeters + targetTangent.elevationPerMeter * startStep,
+  });
+  adjusted[adjusted.length - 2] = Object.freeze({
+    x: closurePoint.x - targetTangent.x * endStep,
+    z: closurePoint.z - targetTangent.z * endStep,
+    elevationMeters: closurePoint.elevationMeters - targetTangent.elevationPerMeter * endStep,
   });
   return Object.freeze(adjusted.map((point) => fromLocalPoint(point, projection)));
 };
@@ -813,128 +701,39 @@ export const applyDemElevations = (
   return Object.freeze(points.map((point, index) => Object.freeze({ ...point, elevationMeters: elevations[index] })));
 };
 
-export const smoothTrackGradients = (
-  points: readonly TrackPoint[],
-  maximumTransitionLengthMeters = Number.POSITIVE_INFINITY,
-): readonly TrackPoint[] => {
-  if (points.length < 3 || maximumTransitionLengthMeters <= 0) return points;
-  const distances = routeDistances(points);
-  const lengths = points.slice(1).map((_point, index) => distances[index + 1] - distances[index]);
-  const gradients = lengths.map((length, index) => length === 0
-    ? 0
-    : ((points[index + 1].elevationMeters - points[index].elevationMeters) / length) * 100);
-  const totalDistance = distances[distances.length - 1];
-  if (totalDistance <= 0) return points;
-  const transitions = new Array<Readonly<{ start: number; end: number; from: number; to: number }> | null>(points.length).fill(null);
-  const sampleDistances = [...distances];
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const halfLength = Math.min(
-      maximumTransitionLengthMeters / 2,
-      lengths[index - 1] * smoothingSegmentFraction,
-      lengths[index] * smoothingSegmentFraction,
-    );
-    if (halfLength <= 0 || Math.abs(gradients[index] - gradients[index - 1]) < 1e-8) continue;
-    const transition = Object.freeze({
-      start: distances[index] - halfLength,
-      end: distances[index] + halfLength,
-      from: gradients[index - 1],
-      to: gradients[index],
-    });
-    transitions[index] = transition;
-    sampleDistances.push(transition.start, transition.end);
-    const segmentCount = Math.max(2, Math.ceil((transition.end - transition.start) / 1));
-    for (let sampleIndex = 1; sampleIndex < segmentCount; sampleIndex += 1) {
-      sampleDistances.push(transition.start + ((transition.end - transition.start) * sampleIndex) / segmentCount);
-    }
+export const createTrackProposal = (
+  track: Track,
+  options: TrackSmoothingOptions,
+  context: TrackSmoothingContext,
+): TrackSmoothingResult => {
+  const roads = context.roads ?? [];
+  const anomalyAnalysis = analyzeAnomalies(track.points, roads, context.projection);
+  let points: readonly TrackPoint[] = anomalyAnalysis.retainedIndices.map((index) => track.points[index]);
+  points = removeSmallestAreaPoints(points);
+  const roadIndex = roads.length === 0 ? undefined : createRoadSpatialIndex(roads, context.projection);
+  if (options.alignToRoads && roadIndex !== undefined) {
+    points = snapPointsToRoads(points, context.projection, roadIndex);
   }
-  if (transitions.every((transition) => transition === null)) return points;
-
-  const sortedDistances = Array.from(new Set(sampleDistances)).sort((left, right) => left - right);
-  const segmentAtDistance = (distance: number): number => {
-    let low = 0;
-    let high = distances.length - 1;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      if (distances[middle + 1] < distance) low = middle + 1;
-      else high = middle;
-    }
-    return Math.min(low, gradients.length - 1);
-  };
-  const gradientAt = (distance: number): number => {
-    const segmentIndex = segmentAtDistance(distance);
-    const atLeftBoundary = transitions[segmentIndex];
-    if (atLeftBoundary !== null && distance <= atLeftBoundary.end) {
-      const progress = (distance - atLeftBoundary.start) / (atLeftBoundary.end - atLeftBoundary.start);
-      return atLeftBoundary.from + (atLeftBoundary.to - atLeftBoundary.from) * progress;
-    }
-    const atRightBoundary = transitions[segmentIndex + 1];
-    if (atRightBoundary !== null && distance >= atRightBoundary.start) {
-      const progress = (distance - atRightBoundary.start) / (atRightBoundary.end - atRightBoundary.start);
-      return atRightBoundary.from + (atRightBoundary.to - atRightBoundary.from) * progress;
-    }
-    return gradients[segmentIndex];
-  };
-  const pointAtDistance = (distance: number, elevationMeters: number): TrackPoint => {
-    if (distance <= distances[0]) return Object.freeze({ ...points[0], elevationMeters });
-    if (distance >= totalDistance) return Object.freeze({ ...points[points.length - 1], elevationMeters });
-    const segmentIndex = segmentAtDistance(distance);
-    const start = points[segmentIndex];
-    const end = points[segmentIndex + 1];
-    const length = distances[segmentIndex + 1] - distances[segmentIndex];
-    const ratio = length <= 0 ? 0 : (distance - distances[segmentIndex]) / length;
-    const longitudeDelta = ((end.longitude - start.longitude + 540) % 360) - 180;
-    return Object.freeze({
-      latitude: start.latitude + (end.latitude - start.latitude) * ratio,
-      longitude: normalizeLongitude(start.longitude + longitudeDelta * ratio),
-      elevationMeters,
-    });
-  };
-
-  let elevation = points[0].elevationMeters;
-  const smoothed = [pointAtDistance(sortedDistances[0], elevation)];
-  for (let index = 1; index < sortedDistances.length; index += 1) {
-    const start = sortedDistances[index - 1];
-    const end = sortedDistances[index];
-    elevation += ((gradientAt(start) + gradientAt(end)) / 2) * (end - start) / 100;
-    smoothed.push(pointAtDistance(end, elevation));
+  const shouldCloseLoop = isLoopRoute(points, context.projection);
+  points = fitTrackWithStraightsAndSpirals(
+    points,
+    context.projection,
+    options.alignToRoads ? roadIndex : undefined,
+  );
+  if (options.useDemElevations && context.elevationAt !== undefined) {
+    points = applyDemElevations(points, context.elevationAt);
   }
-  return Object.freeze(smoothed);
+  points = smoothRouteElevations(points);
+  points = closeLoopRoute(points, context.projection, shouldCloseLoop);
+  return Object.freeze({
+    track: Object.freeze({ name: track.name, points }),
+    reversalAnalysisAvailable: roads.length > 0,
+    reversalDistancesMeters: anomalyAnalysis.reversalDistancesMeters,
+  });
 };
 
 export const smoothTrack = (
   track: Track,
   options: TrackSmoothingOptions,
   context: TrackSmoothingContext,
-  spiralFitParameters: SpiralFitParameters = defaultSpiralFitParameters,
-): Track => {
-  let points = track.points;
-  if (options.removeAnomalies) {
-    points = removeObviousAnomalies(points, context.roads ?? [], context.projection);
-  }
-  if (options.simplifyByTriangleArea) {
-    points = removeSmallestAreaPoints(points);
-  }
-  if (options.minimumPointSpacing) {
-    points = enforceMinimumPointSpacing(points);
-  }
-  if (options.alignToRoads && context.roads !== undefined) {
-    points = alignTrackPointsToRoads(points, context.roads, context.projection);
-  }
-  if (options.minimumTurnRadius) {
-    points = enforceMinimumTurnRadius(points, context.projection);
-  }
-  if (options.fitStraightsAndSpirals) {
-    points = fitTrackWithStraightsAndSpirals(points, context.projection, spiralFitParameters);
-  }
-  if (options.useDemElevations && context.elevationAt !== undefined) {
-    points = applyDemElevations(points, context.elevationAt);
-  }
-  if (options.smoothGradient) {
-    points = smoothTrackGradients(points);
-  }
-  if (Object.values(options).some(Boolean)) {
-    points = closeLoopRoute(points, context.projection);
-  }
-  if (points === track.points) return track;
-  return Object.freeze({ name: track.name, points });
-};
+): Track => createTrackProposal(track, options, context).track;

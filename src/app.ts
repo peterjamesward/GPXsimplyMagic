@@ -11,16 +11,10 @@ import {
 } from "./ridePlayback";
 import {
   defaultTrackSmoothingOptions,
-  getObviousAnomalyCount,
   type TrackSmoothingOption,
   type TrackSmoothingOptions,
 } from "./trackSmoothing";
-import {
-  defaultSpiralFitParameters,
-  spiralFitParameterRanges,
-  type SpiralFitParameter,
-  type SpiralFitParameters,
-} from "./trackSpiralFit";
+import { createTrackBlendPlan, interpolateTrackPlan, type TrackBlendPlan } from "./trackBlend";
 
 export type ViewMode = "route" | "map" | "ride";
 
@@ -35,10 +29,15 @@ export type AppModel = Readonly<{
   trackFileName: string | null;
   processedTrack: Track | null;
   proposedTrack: Track | null;
+  previewTrack: Track | null;
+  trackBlendPlan: TrackBlendPlan | null;
   proposedTrackApplied: boolean;
-  anomalousPointCount: number;
+  correctionStrengthPercent: number;
+  appliedCorrectionStrengthPercent: number | null;
+  previewRequestId: number;
+  reversalAnalysisAvailable: boolean | null;
+  reversalDistancesMeters: readonly number[];
   trackSmoothingOptions: TrackSmoothingOptions;
-  spiralFitParameters: SpiralFitParameters;
   trackSmoothingError: string | null;
   isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
@@ -46,6 +45,7 @@ export type AppModel = Readonly<{
   trackRequestId: number;
   terrainVisible: boolean;
   roadSurfaceWhite: boolean;
+  controlsPanelOpen: boolean;
   isDraggingFile: boolean;
   playback: RidePlaybackState;
   temporaryRideStartLocation: RideStartLocation | null;
@@ -59,18 +59,21 @@ export type AppMessage =
   | Readonly<{ type: "TrackParsed"; requestId: number; track: Track; fileName: string }>
   | Readonly<{ type: "DownloadTrackRequested" }>
   | Readonly<{ type: "ApplyProposedChanges" }>
+  | Readonly<{ type: "RevertAppliedChanges" }>
+  | Readonly<{ type: "CorrectionStrengthChanged"; strengthPercent: number }>
   | Readonly<{ type: "TrackSmoothingOptionChanged"; option: TrackSmoothingOption; enabled: boolean }>
-  | Readonly<{ type: "TrackSmoothingParameterChanged"; parameter: SpiralFitParameter; value: number }>
   | Readonly<{ type: "RefreshTrackSmoothing" }>
-  | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
-  | Readonly<{ type: "TrackPreviewRendered"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
-  | Readonly<{ type: "TrackSmoothingApplied"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
-  | Readonly<{ type: "TrackSmoothingFailed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; failedOption?: TrackSmoothingOption; message: string }>
+  | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track; reversalAnalysisAvailable: boolean; reversalDistancesMeters: readonly number[] }>
+  | Readonly<{ type: "TrackPreviewRendered"; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track }>
+  | Readonly<{ type: "TrackSmoothingApplied"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number; track: Track }>
+  | Readonly<{ type: "TrackReverted"; requestId: number; sourceTrack: Track; proposalTrack: Track; options: TrackSmoothingOptions }>
+  | Readonly<{ type: "TrackSmoothingFailed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; message: string }>
   | Readonly<{ type: "TrackReadFailed"; requestId: number; message: string }>
   | Readonly<{ type: "TrackRenderFailed"; requestId: number; message: string }>
   | Readonly<{ type: "SelectView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
   | Readonly<{ type: "SetRoadSurfaceWhite"; white: boolean }>
+  | Readonly<{ type: "SetControlsPanelOpen"; open: boolean }>
   | Readonly<{ type: "RideActionActivated" }>
   | Readonly<{ type: "RideSpeedChanged"; speedKilometersPerHour: number }>
   | Readonly<{ type: "RideSeekChanged"; progress: number }>
@@ -84,10 +87,12 @@ export type AppMessage =
 export type AppEffect =
   | Readonly<{ type: "ReadTrackFile"; file: File; requestId: number }>
   | Readonly<{ type: "RenderTrack"; track: Track; requestId: number }>
+  | Readonly<{ type: "RenderTrackBaseline"; track: Track; requestId: number }>
   | Readonly<{ type: "DownloadTrack"; track: Track; sourceFileName: string }>
-  | Readonly<{ type: "RenderTrackPreview"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
-  | Readonly<{ type: "ComputeTrackSmoothing"; track: Track; requestId: number; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
-  | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
+  | Readonly<{ type: "RenderTrackPreview"; track: Track; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number }>
+  | Readonly<{ type: "ComputeTrackSmoothing"; track: Track; requestId: number; options: TrackSmoothingOptions }>
+  | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number }>
+  | Readonly<{ type: "RenderRevertedTrack"; requestId: number; sourceTrack: Track; proposalTrack: Track; previewTrack: Track; options: TrackSmoothingOptions }>
   | Readonly<{ type: "ActivateView"; view: ViewMode }>
   | Readonly<{ type: "SetTerrainVisibility"; visible: boolean }>
   | Readonly<{ type: "SetRoadSurfaceWhite"; white: boolean }>
@@ -110,10 +115,15 @@ export const createAppModel = (
   trackFileName: null,
   processedTrack: null,
   proposedTrack: null,
+  previewTrack: null,
+  trackBlendPlan: null,
   proposedTrackApplied: false,
-  anomalousPointCount: 0,
+  correctionStrengthPercent: 100,
+  appliedCorrectionStrengthPercent: null,
+  previewRequestId: 0,
+  reversalAnalysisAvailable: null,
+  reversalDistancesMeters: Object.freeze([]),
   trackSmoothingOptions,
-  spiralFitParameters: defaultSpiralFitParameters,
   trackSmoothingError: null,
   isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
@@ -121,6 +131,7 @@ export const createAppModel = (
   trackRequestId: 0,
   terrainVisible,
   roadSurfaceWhite: false,
+  controlsPanelOpen: true,
   isDraggingFile: false,
   playback: createRidePlaybackState(),
   temporaryRideStartLocation: null,
@@ -138,34 +149,13 @@ const updated = (model: AppModel, effects: readonly AppEffect[] = []): AppUpdate
 
 const status = (message: string, isError = false): AppStatus => Object.freeze({ message, isError });
 
-const hasTrackSmoothingOptions = (options: TrackSmoothingOptions): boolean => Object.values(options).some(Boolean);
-
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
-  left.removeAnomalies === right.removeAnomalies &&
-  left.simplifyByTriangleArea === right.simplifyByTriangleArea &&
-  left.minimumPointSpacing === right.minimumPointSpacing &&
-  left.alignToRoads === right.alignToRoads &&
-  left.useDemElevations === right.useDemElevations &&
-  left.minimumTurnRadius === right.minimumTurnRadius &&
-  left.fitStraightsAndSpirals === right.fitStraightsAndSpirals &&
-  left.smoothGradient === right.smoothGradient;
-
-const areSpiralFitParametersEqual = (left: SpiralFitParameters, right: SpiralFitParameters): boolean =>
-  left.maximumTranslationMeters === right.maximumTranslationMeters &&
-  left.minimumRadiusMeters === right.minimumRadiusMeters;
+  left.alignToRoads === right.alignToRoads && left.useDemElevations === right.useDemElevations;
 
 const matchesSmoothingRequest = (
   requestOptions: TrackSmoothingOptions,
-  requestParameters: SpiralFitParameters,
   modelOptions: TrackSmoothingOptions,
-  modelParameters: SpiralFitParameters,
-): boolean => areTrackSmoothingOptionsEqual(requestOptions, modelOptions) &&
-  (!requestOptions.fitStraightsAndSpirals || areSpiralFitParametersEqual(requestParameters, modelParameters));
-
-const clampSpiralFitParameter = (parameter: SpiralFitParameter, value: number): number => {
-  const { min, max } = spiralFitParameterRanges[parameter];
-  return Math.max(min, Math.min(max, value));
-};
+): boolean => areTrackSmoothingOptionsEqual(requestOptions, modelOptions);
 
 export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
   switch (message.type) {
@@ -191,10 +181,16 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         trackFileName: message.fileName,
         processedTrack: message.track,
         proposedTrack: null,
+        previewTrack: null,
+        trackBlendPlan: null,
         proposedTrackApplied: false,
-        anomalousPointCount: getObviousAnomalyCount(message.track.points),
+        correctionStrengthPercent: 100,
+        appliedCorrectionStrengthPercent: null,
+        previewRequestId: model.previewRequestId + 1,
+        reversalAnalysisAvailable: null,
+        reversalDistancesMeters: Object.freeze([]),
         trackSmoothingError: null,
-        isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
+        isTrackSmoothingPending: true,
         totalDistanceMeters,
         isLoadingTrack: false,
         playback,
@@ -208,15 +204,12 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         status: status("Route loaded. Showing GPX-conformed terrain while elevation and map features load…"),
       }, [
         { type: "RenderTrack", track: message.track, requestId: message.requestId },
-        ...(hasTrackSmoothingOptions(model.trackSmoothingOptions)
-          ? [{
-              type: "ComputeTrackSmoothing" as const,
-              track: message.track,
-              requestId: message.requestId,
-              options: model.trackSmoothingOptions,
-              spiralFitParameters: model.spiralFitParameters,
-            }]
-          : []),
+        {
+          type: "ComputeTrackSmoothing" as const,
+          track: message.track,
+          requestId: message.requestId,
+          options: model.trackSmoothingOptions,
+        },
         { type: "ResetRideFrameClock" },
         { type: "SetRidePaused", paused: true },
         { type: "SetRideDistance", distanceMeters: 0 },
@@ -232,28 +225,76 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
             sourceFileName: model.trackFileName,
           }]);
     case "ApplyProposedChanges": {
+      const shouldRevert = model.proposedTrackApplied && (
+        model.correctionStrengthPercent === 0 ||
+        model.appliedCorrectionStrengthPercent === model.correctionStrengthPercent
+      );
+      if (shouldRevert) return updateApp(model, { type: "RevertAppliedChanges" });
       if (
-        model.track === null || model.proposedTrack === null || model.proposedTrack === model.track ||
-        model.isLoadingTrack || model.isTrackSmoothingPending || model.proposedTrackApplied
+        model.track === null || model.proposedTrack === null || model.previewTrack === null ||
+        model.correctionStrengthPercent === 0 || model.previewTrack === model.track ||
+        model.isLoadingTrack || model.isTrackSmoothingPending
       ) return unchanged(model);
       return updated({
         ...model,
+        previewRequestId: model.previewRequestId + 1,
         isTrackSmoothingPending: true,
-        status: status("Applying the proposed route across all views…"),
+        status: status(`Applying the ${model.correctionStrengthPercent}% route correction across all views…`),
       }, [{
         type: "RenderSmoothedTrack",
-        track: model.proposedTrack,
+        track: model.previewTrack,
         requestId: model.trackRequestId,
         sourceTrack: model.track,
         options: model.trackSmoothingOptions,
-        spiralFitParameters: model.spiralFitParameters,
+        strengthPercent: model.correctionStrengthPercent,
+      }]);
+    }
+    case "RevertAppliedChanges": {
+      if (
+        model.track === null || model.proposedTrack === null || model.previewTrack === null ||
+        !model.proposedTrackApplied ||
+        model.isLoadingTrack || model.isTrackSmoothingPending
+      ) return unchanged(model);
+      return updated({
+        ...model,
+        previewRequestId: model.previewRequestId + 1,
+        isTrackSmoothingPending: true,
+        status: status("Restoring the original GPX across all views…"),
+      }, [{
+        type: "RenderRevertedTrack",
+        requestId: model.trackRequestId,
+        sourceTrack: model.track,
+        proposalTrack: model.proposedTrack,
+        previewTrack: model.previewTrack,
+        options: model.trackSmoothingOptions,
+      }]);
+    }
+    case "CorrectionStrengthChanged": {
+      if (!Number.isFinite(message.strengthPercent)) return unchanged(model);
+      const correctionStrengthPercent = Math.round(Math.max(0, Math.min(100, message.strengthPercent)));
+      if (correctionStrengthPercent === model.correctionStrengthPercent) return unchanged(model);
+      if (model.track === null || model.proposedTrack === null || model.trackBlendPlan === null) {
+        return updated({ ...model, correctionStrengthPercent });
+      }
+
+      const previewTrack = interpolateTrackPlan(model.trackBlendPlan, correctionStrengthPercent);
+      const previewRequestId = model.previewRequestId + 1;
+      return updated({ ...model, correctionStrengthPercent, previewTrack, previewRequestId }, [{
+        type: "RenderTrackPreview",
+        track: previewTrack,
+        requestId: model.trackRequestId,
+        previewRequestId,
+        sourceTrack: model.track,
+        options: model.trackSmoothingOptions,
+        strengthPercent: correctionStrengthPercent,
       }]);
     }
     case "TrackSmoothingApplied": {
       if (
         message.requestId !== model.trackRequestId || message.sourceTrack !== model.track ||
-        message.track !== model.proposedTrack || !model.isTrackSmoothingPending ||
-        !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
+        message.track !== model.previewTrack || message.strengthPercent !== model.correctionStrengthPercent ||
+        !model.isTrackSmoothingPending ||
+        !matchesSmoothingRequest(message.options, model.trackSmoothingOptions)
       ) return unchanged(model);
       const totalDistanceMeters = getTrackSummary(message.track.points).distanceKm * 1000;
       const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
@@ -264,7 +305,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({
         ...model,
         processedTrack: message.track,
-        proposedTrackApplied: true,
+        proposedTrackApplied: message.strengthPercent > 0,
+        appliedCorrectionStrengthPercent: message.strengthPercent > 0 ? message.strengthPercent : null,
         totalDistanceMeters,
         playback,
         temporaryRideStartDistanceMeters: model.temporaryRideStartLocation === null
@@ -275,114 +317,154 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
               model.temporaryRideStartDistanceMeters,
             ),
         isTrackSmoothingPending: false,
-        status: status("Proposed course corrections applied across all views. The imported route remains visible for comparison."),
+        status: status(`${message.strengthPercent}% route correction applied across all views. The imported route remains available for comparison.`),
+      }, effects);
+    }
+    case "TrackReverted": {
+      if (
+        message.requestId !== model.trackRequestId || message.sourceTrack !== model.track ||
+        message.proposalTrack !== model.proposedTrack || !model.proposedTrackApplied ||
+        !model.isTrackSmoothingPending || !matchesSmoothingRequest(message.options, model.trackSmoothingOptions)
+      ) return unchanged(model);
+      const totalDistanceMeters = getTrackSummary(message.sourceTrack.points).distanceKm * 1000;
+      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
+      const effects: AppEffect[] = playback.distanceMeters === model.playback.distanceMeters
+        ? []
+        : [{ type: "SetRideDistance", distanceMeters: playback.distanceMeters }];
+      return updated({
+        ...model,
+        processedTrack: message.sourceTrack,
+        proposedTrackApplied: false,
+        appliedCorrectionStrengthPercent: null,
+        totalDistanceMeters,
+        playback,
+        temporaryRideStartDistanceMeters: model.temporaryRideStartLocation === null
+          ? 0
+          : getTrackDistanceAtLocation(
+              message.sourceTrack.points,
+              model.temporaryRideStartLocation,
+              model.temporaryRideStartDistanceMeters,
+            ),
+        isTrackSmoothingPending: false,
+        status: status("Original GPX restored. The proposed route remains visible for comparison."),
       }, effects);
     }
     case "TrackSmoothingOptionChanged": {
       if (model.trackSmoothingOptions[message.option] === message.enabled) return unchanged(model);
       const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, [message.option]: message.enabled });
+      const sourceTrack = model.track;
+      const totalDistanceMeters = sourceTrack === null
+        ? model.totalDistanceMeters
+        : getTrackSummary(sourceTrack.points).distanceKm * 1000;
+      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
       return updated({
         ...model,
+        processedTrack: sourceTrack,
         trackSmoothingOptions,
         proposedTrack: null,
+        previewTrack: null,
+        trackBlendPlan: null,
         proposedTrackApplied: false,
+        appliedCorrectionStrengthPercent: null,
+        previewRequestId: model.previewRequestId + 1,
         trackSmoothingError: null,
-        isTrackSmoothingPending: model.track !== null,
-      }, model.track === null ? [] : [{
-        type: "ComputeTrackSmoothing",
-        track: model.track,
-        requestId: model.trackRequestId,
-        options: trackSmoothingOptions,
-        spiralFitParameters: model.spiralFitParameters,
-      }]);
-    }
-    case "TrackSmoothingParameterChanged": {
-      if (model.trackSmoothingOptions.fitStraightsAndSpirals || !Number.isFinite(message.value)) return unchanged(model);
-      const value = clampSpiralFitParameter(message.parameter, message.value);
-      if (model.spiralFitParameters[message.parameter] === value) return unchanged(model);
-      return updated({
-        ...model,
-        spiralFitParameters: Object.freeze({ ...model.spiralFitParameters, [message.parameter]: value }),
-        proposedTrack: null,
-        proposedTrackApplied: false,
-        trackSmoothingError: null,
-        status: status("Fit settings updated. Select the fit option to apply them."),
-      });
+        isTrackSmoothingPending: sourceTrack !== null,
+        totalDistanceMeters,
+        playback,
+        temporaryRideStartDistanceMeters: sourceTrack === null || model.temporaryRideStartLocation === null
+          ? model.temporaryRideStartDistanceMeters
+          : getTrackDistanceAtLocation(sourceTrack.points, model.temporaryRideStartLocation, model.temporaryRideStartDistanceMeters),
+      }, sourceTrack === null ? [] : [
+        { type: "RenderTrackBaseline", track: sourceTrack, requestId: model.trackRequestId },
+        {
+          type: "ComputeTrackSmoothing",
+          track: sourceTrack,
+          requestId: model.trackRequestId,
+          options: trackSmoothingOptions,
+        },
+      ]);
     }
     case "RefreshTrackSmoothing":
-      return model.track === null || model.proposedTrackApplied || !hasTrackSmoothingOptions(model.trackSmoothingOptions)
+      return model.track === null || model.proposedTrackApplied
         ? unchanged(model)
-        : updated({ ...model, proposedTrack: null, isTrackSmoothingPending: true }, [{
-            type: "ComputeTrackSmoothing",
-            track: model.track,
-            requestId: model.trackRequestId,
-            options: model.trackSmoothingOptions,
-            spiralFitParameters: model.spiralFitParameters,
-          }]);
+        : updated({
+            ...model,
+            processedTrack: model.track,
+            proposedTrack: null,
+            previewTrack: null,
+            trackBlendPlan: null,
+            previewRequestId: model.previewRequestId + 1,
+            isTrackSmoothingPending: true,
+          }, [
+            { type: "RenderTrackBaseline", track: model.track, requestId: model.trackRequestId },
+            {
+              type: "ComputeTrackSmoothing",
+              track: model.track,
+              requestId: model.trackRequestId,
+              options: model.trackSmoothingOptions,
+            },
+          ]);
     case "TrackSmoothingComputed": {
       if (
         message.requestId !== model.trackRequestId ||
         message.sourceTrack !== model.track ||
-        !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
+        !matchesSmoothingRequest(message.options, model.trackSmoothingOptions)
       ) {
         return unchanged(model);
       }
-      return updated(model, [{
+      const trackBlendPlan = createTrackBlendPlan(model.track, message.track);
+      const previewTrack = interpolateTrackPlan(trackBlendPlan, model.correctionStrengthPercent);
+      const previewRequestId = model.previewRequestId + 1;
+      return updated({
+        ...model,
+        proposedTrack: message.track,
+        previewTrack,
+        trackBlendPlan,
+        previewRequestId,
+        reversalAnalysisAvailable: message.reversalAnalysisAvailable,
+        reversalDistancesMeters: message.reversalDistancesMeters,
+      }, [{
         type: "RenderTrackPreview",
-        track: message.track,
+        track: previewTrack,
         requestId: message.requestId,
+        previewRequestId,
         sourceTrack: message.sourceTrack,
         options: message.options,
-        spiralFitParameters: message.spiralFitParameters,
+        strengthPercent: model.correctionStrengthPercent,
       }]);
     }
     case "TrackPreviewRendered":
       return message.requestId !== model.trackRequestId ||
+        message.previewRequestId !== model.previewRequestId ||
         message.sourceTrack !== model.track ||
-        !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
+        model.proposedTrack === null || message.track !== model.previewTrack ||
+        !matchesSmoothingRequest(message.options, model.trackSmoothingOptions)
         ? unchanged(model)
         : updated({
-            ...model,
-            proposedTrack: message.track,
-            isTrackSmoothingPending: false,
-            trackSmoothingError: message.options.fitStraightsAndSpirals ? null : model.trackSmoothingError,
-            status: status(model.proposedTrackApplied
-              ? "Proposed course corrections applied across all views. The imported route remains visible for comparison."
-              : message.track === model.track
+          ...model,
+          isTrackSmoothingPending: false,
+          trackSmoothingError: null,
+          status: status(model.proposedTrackApplied
+            ? `Preview at ${model.correctionStrengthPercent}% is ready; ${model.appliedCorrectionStrengthPercent}% remains applied.`
+            : message.track === model.track
                 ? "The imported route already satisfies the available correction heuristics."
-                : "Route proposal ready. Compare the highlighted preview with the loaded route before applying it."),
-          });
+                : `Route preview ready at ${model.correctionStrengthPercent}%. Apply it to use this correction strength.`),
+        });
     case "TrackSmoothingFailed": {
       if (
         message.requestId !== model.trackRequestId ||
         message.sourceTrack !== model.track ||
-        !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
+        !matchesSmoothingRequest(message.options, model.trackSmoothingOptions)
       ) {
         return unchanged(model);
-      }
-
-      if (message.failedOption === "fitStraightsAndSpirals" && message.options.fitStraightsAndSpirals) {
-        const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, fitStraightsAndSpirals: false });
-        const isTrackSmoothingPending = hasTrackSmoothingOptions(trackSmoothingOptions);
-        return updated({
-          ...model,
-          trackSmoothingOptions,
-          proposedTrack: null,
-          trackSmoothingError: message.message,
-          isTrackSmoothingPending,
-          status: status(message.message, true),
-        }, isTrackSmoothingPending ? [{
-          type: "ComputeTrackSmoothing",
-          track: message.sourceTrack,
-          requestId: message.requestId,
-          options: trackSmoothingOptions,
-          spiralFitParameters: model.spiralFitParameters,
-        }] : []);
       }
 
       return updated({
         ...model,
         proposedTrack: null,
+        previewTrack: null,
+        trackBlendPlan: null,
+        reversalAnalysisAvailable: false,
         isTrackSmoothingPending: false,
         status: status(message.message, true),
       });
@@ -405,6 +487,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         ...model,
         status: status(message.message, true),
         viewerError: message.message,
+        reversalAnalysisAvailable: false,
         isTrackSmoothingPending: false,
       });
     case "SelectView": {
@@ -438,6 +521,10 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({ ...model, roadSurfaceWhite: message.white }, [
         { type: "SetRoadSurfaceWhite", white: message.white },
       ]);
+    case "SetControlsPanelOpen":
+      return model.controlsPanelOpen === message.open
+        ? unchanged(model)
+        : updated({ ...model, controlsPanelOpen: message.open });
     case "RideActionActivated": {
       if (model.track === null) {
         return unchanged(model);

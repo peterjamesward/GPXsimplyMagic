@@ -8,20 +8,35 @@ export type RideControlElements = Readonly<{
   readout: HTMLOutputElement;
 }>;
 
-export type SpiralFitControlElements = Readonly<{
-  maximumTranslation: HTMLInputElement;
-  maximumTranslationValue: HTMLOutputElement;
-  minimumRadius: HTMLInputElement;
-  minimumRadiusValue: HTMLOutputElement;
-}>;
 
-export const renderAnomalyHelp = (element: HTMLElement, count: number): void => {
-  const countText = count === 1 ? "1 point" : `${count} points`;
-  const title = `${countText} would be removed from the original GPX by the over-120-degree direction-change check. Points are removed one by one, rechecking after each removal, before other course corrections.`;
-  const label = `Information about obvious anomalies: ${countText} detected before removal.`;
+export const renderReversalSummary = (
+  summaryElement: HTMLElement,
+  countElement: HTMLElement,
+  informationElement: HTMLElement,
+  hidden: boolean,
+  analysisAvailable: boolean | null,
+  distancesMeters: readonly number[],
+): void => {
+  const count = distancesMeters.length;
+  const countText = analysisAvailable === null
+    ? "Checking…"
+    : analysisAvailable
+      ? count === 1 ? "1 location" : `${count} locations`
+      : "Unavailable";
+  const distancesText = analysisAvailable === null
+    ? "Mapped-road reversal locations are being checked."
+    : analysisAvailable
+      ? distancesMeters.length === 0
+        ? "No mapped-road reversal locations were detected."
+        : `Detected at: ${distancesMeters.map((distance) => `${(distance / 1000).toFixed(2)} km`).join(", ")}.`
+      : "Mapped roads were unavailable, so reversal locations could not be checked.";
+  const title = `${distancesText} Locations are measured along the loaded GPX route before corrections.`;
+  const label = `Mapped-road reversals: ${countText}. ${distancesText}`;
 
-  if (element.title !== title) element.title = title;
-  if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+  if (summaryElement.hidden !== hidden) summaryElement.hidden = hidden;
+  if (countElement.textContent !== countText) countElement.textContent = countText;
+  if (informationElement.title !== title) informationElement.title = title;
+  if (informationElement.getAttribute("aria-label") !== label) informationElement.setAttribute("aria-label", label);
 };
 
 export const renderRideControls = (
@@ -44,25 +59,4 @@ export const renderRideControls = (
   if (speed.disabled !== ride.isDisabled) speed.disabled = ride.isDisabled;
   if (speed.value !== speedValue) speed.value = speedValue;
   if (readout.textContent !== ride.readout) readout.textContent = ride.readout;
-};
-
-export const renderSpiralFitControls = (
-  elements: SpiralFitControlElements,
-  view: AppView,
-): void => {
-  const { maximumTranslation, maximumTranslationValue, minimumRadius, minimumRadiusValue } = elements;
-  const maximumTranslationText = `${view.spiralFitParameters.maximumTranslationMeters} m`;
-  const minimumRadiusText = `${view.spiralFitParameters.minimumRadiusMeters} m`;
-  const disabled = view.trackSmoothingDisabled || view.trackSmoothingOptions.fitStraightsAndSpirals;
-
-  if (maximumTranslation.value !== String(view.spiralFitParameters.maximumTranslationMeters)) {
-    maximumTranslation.value = String(view.spiralFitParameters.maximumTranslationMeters);
-  }
-  if (maximumTranslation.disabled !== disabled) maximumTranslation.disabled = disabled;
-  if (maximumTranslationValue.textContent !== maximumTranslationText) maximumTranslationValue.textContent = maximumTranslationText;
-  if (minimumRadius.value !== String(view.spiralFitParameters.minimumRadiusMeters)) {
-    minimumRadius.value = String(view.spiralFitParameters.minimumRadiusMeters);
-  }
-  if (minimumRadius.disabled !== disabled) minimumRadius.disabled = disabled;
-  if (minimumRadiusValue.textContent !== minimumRadiusText) minimumRadiusValue.textContent = minimumRadiusText;
 };

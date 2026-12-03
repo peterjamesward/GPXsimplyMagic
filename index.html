@@ -16,9 +16,6 @@
         </a>
         <h1 id="viewer-route-title" class="topbar-route-title">No route loaded</h1>
         <div class="topbar-actions">
-          <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
-          <label class="open-button" for="gpx-file">Open GPX</label>
-          <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
           <a class="coffee-button" href="https://www.buymeacoffee.com/Peterward" target="_blank" rel="noopener noreferrer" aria-label="Buy me a coffee" title="Buy me a coffee">
             <span class="coffee-button-icon" aria-hidden="true">☕</span>
             <span class="coffee-button-label">Buy me a coffee</span>
@@ -28,8 +25,39 @@
 
       <main class="workspace">
         <p id="status-message" class="visually-hidden" role="status" aria-live="polite">Ready when you are — open a GPX route.</p>
+        <aside id="track-smoothing-panel" class="track-smoothing-panel" aria-labelledby="track-smoothing-title">
+          <h2 id="track-smoothing-title">Course smoothing</h2>
+          <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
+          <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
+          <div class="smoothing-options">
+            <div id="reversal-summary" class="smoothing-option reversal-summary" hidden>
+              <span class="smoothing-option-copy"><strong>Mapped-road reversals</strong><small id="reversal-count">0 locations</small></span>
+              <span id="reversal-information" class="smoothing-help" tabindex="0" role="img" aria-label="Mapped-road reversals not yet checked">i</span>
+            </div>
+            <label class="smoothing-option" for="snap-to-map-roads">
+              <input id="snap-to-map-roads" type="checkbox" data-smoothing-option="alignToRoads" />
+              <span class="smoothing-option-copy"><strong>Snap to map roads</strong><small>Move nearby points to mapped road centre-lines</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about snapping to map roads" title="When enabled, retained GPX points within 5 m of the nearest mapped road centre-line are moved onto it before Euler-spiral fitting, which then uses the road as corridor guidance. More distant points are left in place. The mapped-road reversal check above is independent. Map data may be incomplete or inaccurate.">i</span>
+            </label>
+            <label class="smoothing-option" for="smooth-dem-elevations">
+              <input id="smooth-dem-elevations" type="checkbox" data-smoothing-option="useDemElevations" />
+              <span class="smoothing-option-copy"><strong>Use digital height data</strong><small>Apply LiDAR where available, then Terrarium</small></span>
+              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about digital height data" title="When enabled, sampled LiDAR elevation data (with Terrarium fallback) replaces route elevations. This does not control terrain rendering, which always uses the best available elevation data.">i</span>
+            </label>
+          </div>
+          <label class="correction-strength" for="correction-strength">
+            <span class="correction-strength-heading"><strong>Correction strength</strong><output id="correction-strength-value" for="correction-strength">100%</output></span>
+            <input id="correction-strength" type="range" min="0" max="100" step="1" value="100" disabled />
+            <span class="correction-strength-scale"><span>0% · Original</span><span>100% · Optimised</span></span>
+          </label>
+          <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Open a GPX route to prepare route corrections.</p>
+          <button id="apply-proposed-changes" class="apply-proposed-changes panel-action" type="button" disabled>Apply 100% correction</button>
+          <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
+          <button id="close-controls" class="panel-close" type="button">Close panel</button>
+        </aside>
         <section class="viewer-panel" aria-label="Route, terrain, first-person ride, and elevation profile views">
           <div class="viewer-toolbar">
+            <button id="show-controls" class="show-controls" type="button" hidden>Route options</button>
             <div class="view-switch" role="tablist" aria-label="Choose a view">
               <button id="show-route-view" type="button" role="tab" aria-controls="route-view-panel" aria-selected="true" tabindex="0">3D Route</button>
               <button id="show-map-view" type="button" role="tab" aria-controls="terrain-view-panel" aria-selected="false" tabindex="-1">Map + Terrain</button>
@@ -40,8 +68,6 @@
                 <span id="route-comparison-current" class="route-comparison-key route-comparison-loaded">Loaded GPX</span>
                 <span id="route-comparison-proposed" class="route-comparison-key route-comparison-preview">Proposed preview</span>
               </div>
-              <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Open a GPX to prepare route corrections.</p>
-              <button id="apply-proposed-changes" class="apply-proposed-changes" type="button" disabled>Apply proposed changes</button>
             </div>
           </div>
           <div id="viewer" class="views-composite">
