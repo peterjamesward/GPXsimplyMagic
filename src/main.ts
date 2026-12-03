@@ -421,16 +421,6 @@ const initializeViewer = async (): Promise<void> => {
           rideRenderer = createRideRenderer(rideCanvas);
           if (activeGeometry !== null) {
             rideRenderer.setRoute(activeGeometry);
-            const currentModel = model();
-            const previewTrack = currentModel.previewTrack;
-            const showPreview = previewTrack !== null && previewTrack !== currentModel.processedTrack;
-            const comparisonTrack = showPreview
-              ? previewTrack
-              : currentModel.proposedTrackApplied ? currentModel.track : null;
-            const comparisonGeometry = comparisonTrack === null
-              ? null
-              : createTrackMeshData(comparisonTrack.points, activeGeometry.projection);
-            rideRenderer.setRouteOverlay(comparisonGeometry, showPreview ? "#ffd166" : "#c1cbc7");
             rideRenderer.setEnvironment(bestTerrainDem, activeTerrainFeatures);
             updateRideCamera();
           }
@@ -728,7 +718,6 @@ const initializeViewer = async (): Promise<void> => {
         routeRenderer.setTerrainVisible(model().terrainVisible);
         hoverOverlay.setRoute(geometry);
         rideRenderer?.setRoute(geometry);
-        rideRenderer?.setRouteOverlay(comparisonGeometry, "#c1cbc7");
         if (fitCamera) {
           resetRouteCamera(camera);
           fitCameraToBounds(camera, getCameraFitSize(), cameraBounds);
@@ -748,7 +737,6 @@ const initializeViewer = async (): Promise<void> => {
         routeRenderer.setRouteOverlay(previewGeometry, "#ffd166");
         mapController?.setRouteComparison(shouldShowPreview ? previewTrack.points : null, "#ffd166");
         profileView?.setRouteComparison(previewGeometry?.routePoints ?? null, "#ffd166");
-        rideRenderer?.setRouteOverlay(previewGeometry, "#ffd166");
       };
       renderLandscape(null, activeTerrainFeatures, 65, true);
       const initialMapZoom = currentTerrainView()?.zoom ?? 8;
