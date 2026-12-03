@@ -2,6 +2,7 @@ import type { TrackPoint } from "./gpx";
 import type { OpenStreetMapRoad } from "./openStreetMap";
 import { createRouteConstraintIndex, type RouteConstraintIndex } from "./routeConstraints";
 import { createTrackMeshData, getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
+import { measureRouteRoadCrossings } from "./routeRoadCrossings";
 import { createRoadSpatialIndex } from "./trackSmoothing";
 
 export type RouteFitDiagnosticsOptions = Readonly<{
@@ -32,6 +33,8 @@ export type RouteFitDiagnostics = Readonly<{
   roadCorridorCoveragePercent: number | null;
   meanRoadCenterlineOffsetMeters: number | null;
   maximumRoadCenterlineOffsetMeters: number | null;
+  atGradeRoadCrossingCount: number | null;
+  gradeSeparatedRoadCrossingCount: number | null;
   maximumRepeatedPassElevationDifferenceMeters: number | null;
   demSampleCoveragePercent: number | null;
   medianCandidateDemElevationDifferenceMeters: number | null;
@@ -382,6 +385,9 @@ export const analyzeRouteFit = (
   const roadMetrics = options.roads === undefined
     ? null
     : measureRoadMetrics(candidatePointsInMeters, options.roads, options.projection, roadHalfWidthMeters, sampleSpacingMeters);
+  const roadCrossings = options.roads === undefined
+    ? null
+    : measureRouteRoadCrossings(candidatePointsInMeters, options.roads, options.projection);
   const demMetrics = options.elevationAt === undefined
     ? null
     : measureDemMetrics(candidatePointsInMeters, options.elevationAt, sampleSpacingMeters);
@@ -407,6 +413,8 @@ export const analyzeRouteFit = (
     roadCorridorCoveragePercent: roadMetrics?.coveragePercent ?? null,
     meanRoadCenterlineOffsetMeters: roadMetrics?.meanOffsetMeters ?? null,
     maximumRoadCenterlineOffsetMeters: roadMetrics?.maximumOffsetMeters ?? null,
+    atGradeRoadCrossingCount: roadCrossings?.atGrade ?? null,
+    gradeSeparatedRoadCrossingCount: roadCrossings?.gradeSeparated ?? null,
     maximumRepeatedPassElevationDifferenceMeters: measureRepeatedPassElevationDifference(
       candidatePointsInMeters,
       repeatedPassToleranceMeters,

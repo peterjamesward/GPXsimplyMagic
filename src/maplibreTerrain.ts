@@ -8,6 +8,7 @@ import { terrainSourceOptions } from "./terrainSource";
 
 const terrainSourceId = "route-terrain-dem";
 const routeSourceId = "gpx-route";
+const comparisonSourceId = "gpx-route-comparison";
 
 setWorkerUrl(maplibreWorkerUrl);
 
@@ -38,6 +39,7 @@ export const createTerrainMap = (container: HTMLElement, errorMessage: HTMLEleme
 
   let styleLoaded = false;
   let pendingRoute: readonly TrackPoint[] = [];
+  let pendingComparison: Readonly<{ points: readonly TrackPoint[]; color: string }> | null = null;
 
   const updateRoute = (points: readonly TrackPoint[]): void => {
     const source = map.getSource(routeSourceId) as GeoJSONSource | undefined;
@@ -46,16 +48,32 @@ export const createTerrainMap = (container: HTMLElement, errorMessage: HTMLEleme
     }
   };
 
+  const updateRouteComparison = (comparison: typeof pendingComparison): void => {
+    const source = map.getSource(comparisonSourceId) as GeoJSONSource | undefined;
+    if (source !== undefined) {
+      void source.setData(createRouteFeature(comparison?.points ?? []));
+      map.setPaintProperty("gpx-route-comparison-line", "line-color", comparison?.color ?? "#ffd166");
+    }
+  };
+
   map.once("load", () => {
     map.addSource(terrainSourceId, { ...terrainSourceOptions, tiles: [...terrainSourceOptions.tiles] });
     map.setTerrain({ source: terrainSourceId, exaggeration: 1 });
     map.addSource(routeSourceId, { type: "geojson", data: createRouteFeature(pendingRoute) });
+    map.addSource(comparisonSourceId, { type: "geojson", data: createRouteFeature(pendingComparison?.points ?? []) });
     map.addLayer({
       id: "gpx-route-line",
       type: "line",
       source: routeSourceId,
       layout: { "line-cap": "round", "line-join": "round" },
       paint: { "line-color": "#e45c38", "line-width": 4, "line-opacity": 0.96 },
+    });
+    map.addLayer({
+      id: "gpx-route-comparison-line",
+      type: "line",
+      source: comparisonSourceId,
+      layout: { "line-cap": "round", "line-join": "round" },
+      paint: { "line-color": pendingComparison?.color ?? "#ffd166", "line-width": 4, "line-opacity": 0.96 },
     });
     styleLoaded = true;
   });
@@ -74,6 +92,10 @@ export const createTerrainMap = (container: HTMLElement, errorMessage: HTMLEleme
       if (styleLoaded) {
         updateRoute(points);
       }
+    },
+    setRouteComparison: (points: readonly TrackPoint[] | null, color = "#ffd166"): void => {
+      pendingComparison = points === null ? null : Object.freeze({ points, color });
+      if (styleLoaded) updateRouteComparison(pendingComparison);
     },
   });
 };

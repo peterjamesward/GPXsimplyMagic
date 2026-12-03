@@ -6,10 +6,12 @@ import { createRouteCamera, getPointerRay as createRoutePointerRay, updateRouteC
 import type { GradientCurtainMeshData } from "./gradientCurtain";
 import { createStylizedGrassMesh, createStylizedTreeGroup, loadStylizedVegetationAssets, type StylizedVegetationAssets } from "./stylizedVegetation";
 import { roadSurfaceColor } from "./surfaceTextures";
+import { createRouteOverlay, disposeRouteOverlay } from "./routeOverlay";
 
 export type RouteRenderer = Readonly<{
   camera: RouteCamera;
   setRoute: (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart) => void;
+  setRouteOverlay: (geometry: TrackMeshData | null, color?: THREE.ColorRepresentation) => void;
   setLandscape: (terrain: TerrainMeshData, scenery: TerrainSceneryData) => void;
   setTerrainVisible: (visible: boolean) => void;
   setRoadSurfaceWhite: (white: boolean) => void;
@@ -123,6 +125,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   let roadSurfaceWhite = false;
   let roadSurfaceMaterial: THREE.MeshStandardMaterial | null = null;
   let roadMarkingsMaterial: THREE.MeshStandardMaterial | null = null;
+  let routeComparisonOverlay: THREE.Line | null = null;
   let currentLandscape: Readonly<{ terrain: TerrainMeshData; scenery: TerrainSceneryData }> | null = null;
 
   const resize = (): void => {
@@ -167,6 +170,11 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   });
 
   const setRoute = (geometry: TrackMeshData, curtain: GradientCurtainMeshData, roadMarkings: TrackMeshPart): void => {
+    if (routeComparisonOverlay !== null) {
+      scene.remove(routeComparisonOverlay);
+      disposeRouteOverlay(routeComparisonOverlay);
+      routeComparisonOverlay = null;
+    }
     if (routeGroup !== null) scene.remove(routeGroup);
     disposeGroup(routeGroup);
     roadSurfaceMaterial = null;
@@ -209,6 +217,18 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
     if (curtainMesh !== null) {
       curtainMesh.renderOrder = 2;
       scene.add(curtainMesh);
+    }
+  };
+
+  const setRouteOverlay = (geometry: TrackMeshData | null, color: THREE.ColorRepresentation = "#ffd166"): void => {
+    if (routeComparisonOverlay !== null) {
+      scene.remove(routeComparisonOverlay);
+      disposeRouteOverlay(routeComparisonOverlay);
+      routeComparisonOverlay = null;
+    }
+    if (geometry !== null) {
+      routeComparisonOverlay = createRouteOverlay(geometry, color);
+      scene.add(routeComparisonOverlay);
     }
   };
 
@@ -262,6 +282,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   return Object.freeze({
     camera,
     setRoute,
+    setRouteOverlay,
     setLandscape,
     setTerrainVisible: (visible: boolean): void => {
       terrainVisible = visible;
@@ -301,9 +322,11 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
       resizeObserver.disconnect();
       if (routeGroup !== null) scene.remove(routeGroup);
+      if (routeComparisonOverlay !== null) scene.remove(routeComparisonOverlay);
       if (landscapeGroup !== null) scene.remove(landscapeGroup);
       if (curtainMesh !== null) scene.remove(curtainMesh);
       disposeGroup(routeGroup);
+      disposeRouteOverlay(routeComparisonOverlay);
       disposeGroup(landscapeGroup);
       if (curtainMesh !== null) {
         curtainMesh.geometry.dispose();

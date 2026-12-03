@@ -117,7 +117,34 @@ describe("OpenStreetMap route features", () => {
     expect(features.roads[0].highway).toBe("residential");
     expect(features.roads[0].surface).toBe("asphalt");
     expect(features.roads[0].points).toHaveLength(2);
+    expect(features.roads[0].bridge).toBe(false);
+    expect(features.roads[0].tunnel).toBe(false);
+    expect(features.roads[0].layer).toBeNull();
     expect(Object.isFrozen(features)).toBe(true);
+  });
+
+  it("preserves bridge, tunnel, and layer tags on mapped roads", () => {
+    const features = parseOpenStreetMapFeatures({
+      elements: [
+        {
+          type: "way",
+          id: 30,
+          tags: { highway: "primary", bridge: "viaduct", layer: "1" },
+          geometry: box(100).slice(0, 2),
+        },
+        {
+          type: "way",
+          id: 31,
+          tags: { highway: "residential", tunnel: "building_passage", layer: "-1" },
+          geometry: box(80).slice(0, 2),
+        },
+      ],
+    }, geometry);
+
+    expect(features.roads.map(({ bridge, tunnel, layer }) => ({ bridge, tunnel, layer }))).toEqual([
+      { bridge: true, tunnel: false, layer: 1 },
+      { bridge: false, tunnel: true, layer: -1 },
+    ]);
   });
 
   it("does not treat a building footprint as a land-use area", () => {

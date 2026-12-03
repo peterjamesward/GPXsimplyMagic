@@ -21,7 +21,11 @@ export type AppView = Readonly<{
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
+  applyProposedChangesDisabled: boolean;
+  applyProposedChangesLabel: string;
   downloadDisabled: boolean;
+  showRouteComparisonLegend: boolean;
+  routeComparisonApplied: boolean;
   ride: Readonly<{
     isDisabled: boolean;
     rewindDisabled: boolean;
@@ -75,7 +79,13 @@ export const viewApp = (model: AppModel): AppView => {
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,
-    downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack || model.isTrackSmoothingPending,
+    applyProposedChangesDisabled: model.track === null || model.proposedTrack === null ||
+      model.proposedTrack === model.track || model.isLoadingTrack || model.isTrackSmoothingPending || model.proposedTrackApplied,
+    applyProposedChangesLabel: model.proposedTrackApplied ? "Changes applied" : "Apply proposed changes",
+    downloadDisabled: !isRouteLoaded || model.trackFileName === null || model.isLoadingTrack ||
+      model.isTrackSmoothingPending || !model.proposedTrackApplied,
+    showRouteComparisonLegend: model.proposedTrack !== null,
+    routeComparisonApplied: model.proposedTrackApplied,
     ride: Object.freeze({
       isDisabled: !isRouteLoaded,
       rewindDisabled: !isRouteLoaded,

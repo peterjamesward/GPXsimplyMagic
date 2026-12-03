@@ -25,6 +25,7 @@ export const createTrackProfileView = (
   onFocus: (pointIndex: number, metersPerPixel?: number) => void,
 ): Readonly<{
   setRoute: (points: readonly TrackRoutePoint[], preserveView?: boolean) => void;
+  setRouteComparison: (points: readonly TrackRoutePoint[] | null, color?: string) => void;
   focusOnPoint: (pointIndex: number, metersPerPixel: number) => void;
   setRiderDistance: (distanceMeters: number | null) => void;
   refresh: () => void;
@@ -40,6 +41,8 @@ export const createTrackProfileView = (
   }
 
   let routePoints: readonly TrackRoutePoint[] = [];
+  let comparisonPoints: readonly TrackRoutePoint[] | null = null;
+  let comparisonColor = "#ffd166";
   let viewState: TrackProfileViewState | null = null;
   let hover: ProfileHover | null = null;
   let riderDistanceMeters: number | null = null;
@@ -80,6 +83,20 @@ export const createTrackProfileView = (
   const getPlot = (): TrackProfilePlotBounds => {
     const { width, height } = getCanvasSize();
     return getTrackProfilePlotBounds(width, height);
+  };
+
+  const getComparisonScreenPoint = (
+    point: TrackRoutePoint,
+    state: TrackProfileViewState,
+    plot: TrackProfilePlotBounds,
+  ): TrackProfileScreenPoint => {
+    const routeStart = routePoints[0]?.distanceMeters ?? 0;
+    const routeSpan = (routePoints[routePoints.length - 1]?.distanceMeters ?? routeStart) - routeStart;
+    const comparisonStart = comparisonPoints?.[0]?.distanceMeters ?? 0;
+    const comparisonSpan = (comparisonPoints?.[comparisonPoints.length - 1]?.distanceMeters ?? comparisonStart) - comparisonStart;
+    const progress = comparisonSpan <= 0 ? 0 : (point.distanceMeters - comparisonStart) / comparisonSpan;
+    const alignedPoint = Object.freeze({ ...point, distanceMeters: routeStart + routeSpan * progress });
+    return getTrackProfileScreenPoint(alignedPoint, state, plot);
   };
 
   const updateRiderMarker = (): void => {
@@ -218,6 +235,17 @@ export const createTrackProfileView = (
     baseContext.strokeStyle = "#f4f8f5";
     baseContext.lineWidth = 1.5;
     baseContext.stroke();
+    if (comparisonPoints !== null && comparisonPoints.length > 1) {
+      baseContext.beginPath();
+      comparisonPoints.forEach((point, index) => {
+        const position = getComparisonScreenPoint(point, currentViewState, plot);
+        if (index === 0) baseContext.moveTo(position.x, position.y);
+        else baseContext.lineTo(position.x, position.y);
+      });
+      baseContext.strokeStyle = comparisonColor;
+      baseContext.lineWidth = 2.5;
+      baseContext.stroke();
+    }
     baseContext.restore();
   };
 
@@ -370,6 +398,7 @@ export const createTrackProfileView = (
   return Object.freeze({
     setRoute: (points: readonly TrackRoutePoint[], preserveView = false): void => {
       routePoints = points;
+      comparisonPoints = null;
       viewState = points.length === 0
         ? null
         : viewState === null || !preserveView
@@ -378,6 +407,24 @@ export const createTrackProfileView = (
       hover = null;
       riderDistanceMeters = null;
       onHover(null);
+      draw();
+    },
+    setRouteComparison: (points: readonly TrackRoutePoint[] | null, color = "#ffd166"): void => {
+      comparisonPoints = points;
+      comparisonColor = color;
+      if (viewState !== null && points !== null && points.length > 0) {
+        const elevations = points.map(({ altitudeMeters }) => altitudeMeters);
+        const minimum = Math.min(viewState.minAltitudeLimitMeters, ...elevations);
+        const maximum = Math.max(viewState.maxAltitudeLimitMeters, ...elevations);
+        const padding = Math.max((maximum - minimum) * 0.06, 2);
+        viewState = Object.freeze({
+          ...viewState,
+          minAltitudeMeters: Math.min(viewState.minAltitudeMeters, minimum - padding),
+          maxAltitudeMeters: Math.max(viewState.maxAltitudeMeters, maximum + padding),
+          minAltitudeLimitMeters: minimum - padding,
+          maxAltitudeLimitMeters: maximum + padding,
+        });
+      }
       draw();
     },
     focusOnPoint: (pointIndex: number, metersPerPixel: number): void => {

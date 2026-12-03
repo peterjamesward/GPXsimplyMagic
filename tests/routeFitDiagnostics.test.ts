@@ -27,12 +27,20 @@ const toScenePoint = (east: number, north: number, projection: TrackProjection) 
   });
 };
 
-const makeRoad = (points: readonly (readonly [number, number])[], projection: TrackProjection): OpenStreetMapRoad => {
+const makeRoad = (
+  points: readonly (readonly [number, number])[],
+  projection: TrackProjection,
+  gradeSeparation: Readonly<{ bridge?: boolean; tunnel?: boolean; layer?: number | null }> = {},
+): OpenStreetMapRoad => {
   const scenePoints = Object.freeze(points.map(([east, north]) => toScenePoint(east, north, projection)));
   return Object.freeze({
     points: scenePoints,
     highway: "residential",
     surface: "asphalt",
+    bridge: false,
+    tunnel: false,
+    layer: null,
+    ...gradeSeparation,
     bounds: Object.freeze({
       minX: Math.min(...scenePoints.map(({ x }) => x)),
       maxX: Math.max(...scenePoints.map(({ x }) => x)),
@@ -183,5 +191,35 @@ describe("route fit diagnostics", () => {
     const diagnostics = analyzeRouteFit(track.points, track.points, { projection });
 
     expect(diagnostics.maximumRepeatedPassElevationDifferenceMeters).toBeNull();
+  });
+
+  it.each([
+    ["bridge", { bridge: true, layer: 1 }, "grade separated"],
+    ["tunnel", { tunnel: true, layer: -1 }, "grade separated"],
+    ["different layer", { layer: 1 }, "grade separated"],
+    ["ordinary road", {}, "at grade"],
+  ] as const)("classifies a route crossing on %s as %s", (_name, gradeSeparation, classification) => {
+    const points = makePoints([[-20, 0, 10], [20, 0, 10]]);
+    const projection = createTrackMeshData(points).projection;
+    const roads = [makeRoad([[0, -20], [0, 20]], projection, gradeSeparation)];
+
+    const diagnostics = analyzeRouteFit(points, points, { projection, roads });
+
+    expect(diagnostics.atGradeRoadCrossingCount).toBe(classification === "at grade" ? 1 : 0);
+    expect(diagnostics.gradeSeparatedRoadCrossingCount).toBe(classification === "grade separated" ? 1 : 0);
+  });
+
+  it("recognizes when the route itself crosses on a mapped bridge", () => {
+    const points = makePoints([[-20, 0, 10], [20, 0, 10]]);
+    const projection = createTrackMeshData(points).projection;
+    const roads = [
+      makeRoad([[-20, 0], [20, 0]], projection, { bridge: true, layer: 1 }),
+      makeRoad([[0, -20], [0, 20]], projection),
+    ];
+
+    const diagnostics = analyzeRouteFit(points, points, { projection, roads });
+
+    expect(diagnostics.atGradeRoadCrossingCount).toBe(0);
+    expect(diagnostics.gradeSeparatedRoadCrossingCount).toBe(1);
   });
 });

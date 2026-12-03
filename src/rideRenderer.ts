@@ -25,6 +25,7 @@ import {
 } from "./terrainGeometry";
 import type { TerrainDemData } from "./terrainDem";
 import { roadTextureWorldSizeMeters, type TrackMeshData, type TrackMeshPart } from "./trackGeometry";
+import { createRouteOverlay, disposeRouteOverlay } from "./routeOverlay";
 import {
   createStylizedGrassPlacements,
   getRideGrassPlacementTarget,
@@ -58,6 +59,7 @@ type RideIdleWindow = Window & {
 
 export type RideSceneRenderer = Readonly<{
   setRoute: (geometry: TrackMeshData) => void;
+  setRouteOverlay: (geometry: TrackMeshData | null, color?: THREE.ColorRepresentation) => void;
   setEnvironment: (elevation: TerrainDemData | null, features: OpenStreetMapFeatures) => void;
   setCameraPose: (pose: RideCameraPose) => void;
   setPlaybackPaused: (paused: boolean) => void;
@@ -640,6 +642,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
   let landUseIndex = createLandUseSpatialIndex(activeFeatures.areas, activeFeatures.buildings);
   let routeIndex: ReturnType<typeof createRouteConstraintIndex> | null = null;
   let routeGroup: THREE.Group | null = null;
+  let routeComparisonOverlay: THREE.Line | null = null;
   let currentPose: RideCameraPose | null = null;
   let chunks = new Map<string, TerrainChunkRecord>();
   let wantedChunkKeys = new Set<string>();
@@ -840,6 +843,11 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
   };
 
   const setRoute = (geometry: TrackMeshData): void => {
+    if (routeComparisonOverlay !== null) {
+      scene.remove(routeComparisonOverlay);
+      disposeRouteOverlay(routeComparisonOverlay);
+      routeComparisonOverlay = null;
+    }
     if (routeGroup !== null) {
       scene.remove(routeGroup);
       routeGroup.traverse((object) => {
@@ -875,8 +883,21 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     if (currentPose !== null) setPose(currentPose);
   };
 
+  const setRouteOverlay = (geometry: TrackMeshData | null, color: THREE.ColorRepresentation = "#ffd166"): void => {
+    if (routeComparisonOverlay !== null) {
+      scene.remove(routeComparisonOverlay);
+      disposeRouteOverlay(routeComparisonOverlay);
+      routeComparisonOverlay = null;
+    }
+    if (geometry !== null) {
+      routeComparisonOverlay = createRouteOverlay(geometry, color);
+      scene.add(routeComparisonOverlay);
+    }
+  };
+
   return Object.freeze({
     setRoute,
+    setRouteOverlay,
     setEnvironment: (elevation: TerrainDemData | null, features: OpenStreetMapFeatures): void => {
       activeElevation = elevation;
       activeFeatures = features;
@@ -930,6 +951,8 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
           if (object instanceof THREE.Mesh) object.geometry.dispose();
         });
       }
+      if (routeComparisonOverlay !== null) scene.remove(routeComparisonOverlay);
+      disposeRouteOverlay(routeComparisonOverlay);
       patternTextures.forEach((texture) => texture.dispose());
       groundMaterials.forEach((material) => material.dispose());
       mappedRoadMaterials.forEach((material) => material.dispose());

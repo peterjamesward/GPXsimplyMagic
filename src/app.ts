@@ -34,6 +34,8 @@ export type AppModel = Readonly<{
   track: Track | null;
   trackFileName: string | null;
   processedTrack: Track | null;
+  proposedTrack: Track | null;
+  proposedTrackApplied: boolean;
   anomalousPointCount: number;
   trackSmoothingOptions: TrackSmoothingOptions;
   spiralFitParameters: SpiralFitParameters;
@@ -56,11 +58,13 @@ export type AppMessage =
   | Readonly<{ type: "OpenTrackRequested"; file: File }>
   | Readonly<{ type: "TrackParsed"; requestId: number; track: Track; fileName: string }>
   | Readonly<{ type: "DownloadTrackRequested" }>
+  | Readonly<{ type: "ApplyProposedChanges" }>
   | Readonly<{ type: "TrackSmoothingOptionChanged"; option: TrackSmoothingOption; enabled: boolean }>
   | Readonly<{ type: "TrackSmoothingParameterChanged"; parameter: SpiralFitParameter; value: number }>
   | Readonly<{ type: "RefreshTrackSmoothing" }>
   | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
-  | Readonly<{ type: "TrackSmoothingRendered"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
+  | Readonly<{ type: "TrackPreviewRendered"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
+  | Readonly<{ type: "TrackSmoothingApplied"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; track: Track }>
   | Readonly<{ type: "TrackSmoothingFailed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters; failedOption?: TrackSmoothingOption; message: string }>
   | Readonly<{ type: "TrackReadFailed"; requestId: number; message: string }>
   | Readonly<{ type: "TrackRenderFailed"; requestId: number; message: string }>
@@ -81,6 +85,7 @@ export type AppEffect =
   | Readonly<{ type: "ReadTrackFile"; file: File; requestId: number }>
   | Readonly<{ type: "RenderTrack"; track: Track; requestId: number }>
   | Readonly<{ type: "DownloadTrack"; track: Track; sourceFileName: string }>
+  | Readonly<{ type: "RenderTrackPreview"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
   | Readonly<{ type: "ComputeTrackSmoothing"; track: Track; requestId: number; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
   | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; spiralFitParameters: SpiralFitParameters }>
   | Readonly<{ type: "ActivateView"; view: ViewMode }>
@@ -96,13 +101,18 @@ export type AppUpdate = Readonly<{
   effects: readonly AppEffect[];
 }>;
 
-export const createAppModel = (terrainVisible = true): AppModel => Object.freeze({
+export const createAppModel = (
+  terrainVisible = true,
+  trackSmoothingOptions = defaultTrackSmoothingOptions,
+): AppModel => Object.freeze({
   activeView: "route",
   track: null,
   trackFileName: null,
   processedTrack: null,
+  proposedTrack: null,
+  proposedTrackApplied: false,
   anomalousPointCount: 0,
-  trackSmoothingOptions: defaultTrackSmoothingOptions,
+  trackSmoothingOptions,
   spiralFitParameters: defaultSpiralFitParameters,
   trackSmoothingError: null,
   isTrackSmoothingPending: false,
@@ -180,6 +190,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         track: message.track,
         trackFileName: message.fileName,
         processedTrack: message.track,
+        proposedTrack: null,
+        proposedTrackApplied: false,
         anomalousPointCount: getObviousAnomalyCount(message.track.points),
         trackSmoothingError: null,
         isTrackSmoothingPending: hasTrackSmoothingOptions(model.trackSmoothingOptions),
@@ -212,19 +224,68 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
     }
     case "DownloadTrackRequested":
       return model.track === null || model.processedTrack === null || model.trackFileName === null ||
-        model.isLoadingTrack || model.isTrackSmoothingPending
+        model.isLoadingTrack || model.isTrackSmoothingPending || !model.proposedTrackApplied
         ? unchanged(model)
         : updated(model, [{
             type: "DownloadTrack",
             track: model.processedTrack,
             sourceFileName: model.trackFileName,
           }]);
+    case "ApplyProposedChanges": {
+      if (
+        model.track === null || model.proposedTrack === null || model.proposedTrack === model.track ||
+        model.isLoadingTrack || model.isTrackSmoothingPending || model.proposedTrackApplied
+      ) return unchanged(model);
+      return updated({
+        ...model,
+        isTrackSmoothingPending: true,
+        status: status("Applying the proposed route across all views…"),
+      }, [{
+        type: "RenderSmoothedTrack",
+        track: model.proposedTrack,
+        requestId: model.trackRequestId,
+        sourceTrack: model.track,
+        options: model.trackSmoothingOptions,
+        spiralFitParameters: model.spiralFitParameters,
+      }]);
+    }
+    case "TrackSmoothingApplied": {
+      if (
+        message.requestId !== model.trackRequestId || message.sourceTrack !== model.track ||
+        message.track !== model.proposedTrack || !model.isTrackSmoothingPending ||
+        !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
+      ) return unchanged(model);
+      const totalDistanceMeters = getTrackSummary(message.track.points).distanceKm * 1000;
+      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
+      const effects: AppEffect[] = [];
+      if (playback.distanceMeters !== model.playback.distanceMeters) {
+        effects.push({ type: "SetRideDistance", distanceMeters: playback.distanceMeters });
+      }
+      return updated({
+        ...model,
+        processedTrack: message.track,
+        proposedTrackApplied: true,
+        totalDistanceMeters,
+        playback,
+        temporaryRideStartDistanceMeters: model.temporaryRideStartLocation === null
+          ? 0
+          : getTrackDistanceAtLocation(
+              message.track.points,
+              model.temporaryRideStartLocation,
+              model.temporaryRideStartDistanceMeters,
+            ),
+        isTrackSmoothingPending: false,
+        status: status("Proposed course corrections applied across all views. The imported route remains visible for comparison."),
+      }, effects);
+    }
     case "TrackSmoothingOptionChanged": {
       if (model.trackSmoothingOptions[message.option] === message.enabled) return unchanged(model);
       const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, [message.option]: message.enabled });
       return updated({
         ...model,
         trackSmoothingOptions,
+        proposedTrack: null,
+        proposedTrackApplied: false,
         trackSmoothingError: null,
         isTrackSmoothingPending: model.track !== null,
       }, model.track === null ? [] : [{
@@ -242,14 +303,16 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({
         ...model,
         spiralFitParameters: Object.freeze({ ...model.spiralFitParameters, [message.parameter]: value }),
+        proposedTrack: null,
+        proposedTrackApplied: false,
         trackSmoothingError: null,
         status: status("Fit settings updated. Select the fit option to apply them."),
       });
     }
     case "RefreshTrackSmoothing":
-      return model.track === null || !hasTrackSmoothingOptions(model.trackSmoothingOptions)
+      return model.track === null || model.proposedTrackApplied || !hasTrackSmoothingOptions(model.trackSmoothingOptions)
         ? unchanged(model)
-        : updated({ ...model, isTrackSmoothingPending: true }, [{
+        : updated({ ...model, proposedTrack: null, isTrackSmoothingPending: true }, [{
             type: "ComputeTrackSmoothing",
             track: model.track,
             requestId: model.trackRequestId,
@@ -264,45 +327,30 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       ) {
         return unchanged(model);
       }
-      const totalDistanceMeters = getTrackSummary(message.track.points).distanceKm * 1000;
-      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
-      const effects: AppEffect[] = [{
-        type: "RenderSmoothedTrack",
+      return updated(model, [{
+        type: "RenderTrackPreview",
         track: message.track,
         requestId: message.requestId,
         sourceTrack: message.sourceTrack,
         options: message.options,
         spiralFitParameters: message.spiralFitParameters,
-      }];
-      if (playback.distanceMeters !== model.playback.distanceMeters) {
-        effects.push({ type: "SetRideDistance", distanceMeters: playback.distanceMeters });
-      }
-      return updated({
-        ...model,
-        totalDistanceMeters,
-        playback,
-      }, effects);
+      }]);
     }
-    case "TrackSmoothingRendered":
+    case "TrackPreviewRendered":
       return message.requestId !== model.trackRequestId ||
         message.sourceTrack !== model.track ||
         !matchesSmoothingRequest(message.options, message.spiralFitParameters, model.trackSmoothingOptions, model.spiralFitParameters)
         ? unchanged(model)
         : updated({
             ...model,
-            processedTrack: message.track,
-            temporaryRideStartDistanceMeters: model.temporaryRideStartLocation === null
-              ? 0
-              : getTrackDistanceAtLocation(
-                  message.track.points,
-                  model.temporaryRideStartLocation,
-                  model.temporaryRideStartDistanceMeters,
-                ),
+            proposedTrack: message.track,
             isTrackSmoothingPending: false,
             trackSmoothingError: message.options.fitStraightsAndSpirals ? null : model.trackSmoothingError,
-            status: status(hasTrackSmoothingOptions(model.trackSmoothingOptions)
-              ? "Course corrections applied across all views."
-              : "Showing the imported GPX."),
+            status: status(model.proposedTrackApplied
+              ? "Proposed course corrections applied across all views. The imported route remains visible for comparison."
+              : message.track === model.track
+                ? "The imported route already satisfies the available correction heuristics."
+                : "Route proposal ready. Compare the highlighted preview with the loaded route before applying it."),
           });
     case "TrackSmoothingFailed": {
       if (
@@ -319,6 +367,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         return updated({
           ...model,
           trackSmoothingOptions,
+          proposedTrack: null,
           trackSmoothingError: message.message,
           isTrackSmoothingPending,
           status: status(message.message, true),
@@ -333,6 +382,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
 
       return updated({
         ...model,
+        proposedTrack: null,
         isTrackSmoothingPending: false,
         status: status(message.message, true),
       });

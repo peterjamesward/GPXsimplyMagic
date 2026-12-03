@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createAppModel, createAppRuntime, updateApp } from "../src/app";
 import { viewApp } from "../src/appView";
 import type { Track } from "../src/gpx";
+import { automaticTrackSmoothingOptions } from "../src/trackSmoothing";
 import { defaultSpiralFitParameters } from "../src/trackSpiralFit";
 
 const track: Track = Object.freeze({
@@ -21,6 +22,62 @@ const loadTrack = (model = createAppModel()) => {
 };
 
 describe("Elm-style application state", () => {
+  it("keeps automatic corrections as a preview until explicitly applied", () => {
+    const requested = updateApp(createAppModel(true, automaticTrackSmoothingOptions), {
+      type: "OpenTrackRequested",
+      file,
+    });
+    const loaded = updateApp(requested.model, {
+      type: "TrackParsed",
+      requestId: requested.model.trackRequestId,
+      track,
+      fileName: file.name,
+    });
+    expect(loaded.model.trackSmoothingOptions).toEqual(automaticTrackSmoothingOptions);
+    expect(loaded.model.processedTrack).toBe(track);
+    expect(loaded.model.isTrackSmoothingPending).toBe(true);
+    expect(loaded.effects).toContainEqual(expect.objectContaining({ type: "ComputeTrackSmoothing" }));
+
+    const proposal: Track = Object.freeze({ ...track, name: "Proposed route" });
+    const computed = updateApp(loaded.model, {
+      type: "TrackSmoothingComputed",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: automaticTrackSmoothingOptions,
+      spiralFitParameters: loaded.model.spiralFitParameters,
+      track: proposal,
+    });
+    expect(computed.model.processedTrack).toBe(track);
+    expect(computed.effects).toContainEqual(expect.objectContaining({ type: "RenderTrackPreview", track: proposal }));
+
+    const previewed = updateApp(computed.model, {
+      type: "TrackPreviewRendered",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: automaticTrackSmoothingOptions,
+      spiralFitParameters: loaded.model.spiralFitParameters,
+      track: proposal,
+    });
+    expect(previewed.model.proposedTrack).toBe(proposal);
+    expect(previewed.model.processedTrack).toBe(track);
+    expect(viewApp(previewed.model).applyProposedChangesDisabled).toBe(false);
+
+    const applied = updateApp(previewed.model, { type: "ApplyProposedChanges" });
+    expect(applied.model.processedTrack).toBe(track);
+    expect(applied.model.proposedTrackApplied).toBe(false);
+    const rendered = updateApp(applied.model, {
+      type: "TrackSmoothingApplied",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: automaticTrackSmoothingOptions,
+      spiralFitParameters: loaded.model.spiralFitParameters,
+      track: proposal,
+    });
+    expect(rendered.model.processedTrack).toBe(proposal);
+    expect(rendered.model.proposedTrackApplied).toBe(true);
+    expect(applied.model.processedTrack).toBe(track);
+    expect(applied.effects).toContainEqual(expect.objectContaining({ type: "RenderSmoothedTrack", track: proposal }));
+  });
   it("keeps route loading and rendering as explicit, latest-request effects", () => {
     const first = updateApp(createAppModel(), { type: "OpenTrackRequested", file });
     const second = updateApp(first.model, { type: "OpenTrackRequested", file });
@@ -89,14 +146,25 @@ describe("Elm-style application state", () => {
       track: modifiedTrack,
     });
     const rendered = updateApp(computed.model, {
-      type: "TrackSmoothingRendered",
+      type: "TrackPreviewRendered",
       requestId: model.trackRequestId,
       sourceTrack: track,
       options: model.trackSmoothingOptions,
       spiralFitParameters: model.spiralFitParameters,
       track: modifiedTrack,
     });
-    model = rendered.model;
+    expect(rendered.model.processedTrack).toBe(track);
+    expect(rendered.model.proposedTrack).toBe(modifiedTrack);
+    const apply = updateApp(rendered.model, { type: "ApplyProposedChanges" });
+    model = updateApp(apply.model, {
+      type: "TrackSmoothingApplied",
+      requestId: model.trackRequestId,
+      sourceTrack: track,
+      options: model.trackSmoothingOptions,
+      spiralFitParameters: model.spiralFitParameters,
+      track: modifiedTrack,
+    }).model;
+    expect(model.processedTrack).toBe(modifiedTrack);
     expect(model.temporaryRideStartLocation).toEqual(startLocation);
     expect(model.temporaryRideStartDistanceMeters).toBeCloseTo(7, 0);
 
@@ -214,7 +282,7 @@ describe("Elm-style application state", () => {
     expect(applied.model.track?.points[0].elevationMeters).toBe(10);
     expect(viewApp(applied.model).trackSmoothingPending).toBe(true);
     expect(applied.effects).toContainEqual({
-      type: "RenderSmoothedTrack",
+      type: "RenderTrackPreview",
       track: processedTrack,
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
@@ -222,15 +290,28 @@ describe("Elm-style application state", () => {
       spiralFitParameters: enabled.model.spiralFitParameters,
     });
     const rendered = updateApp(applied.model, {
-      type: "TrackSmoothingRendered",
+      type: "TrackPreviewRendered",
       requestId: loaded.model.trackRequestId,
       sourceTrack: track,
       options: enabled.model.trackSmoothingOptions,
       spiralFitParameters: enabled.model.spiralFitParameters,
       track: processedTrack,
     });
-    expect(rendered.model.processedTrack).toBe(processedTrack);
+    expect(rendered.model.processedTrack).toBe(track);
+    expect(rendered.model.proposedTrack).toBe(processedTrack);
     expect(viewApp(rendered.model).trackSmoothingPending).toBe(false);
+    const confirmed = updateApp(rendered.model, { type: "ApplyProposedChanges" });
+    expect(confirmed.effects).toContainEqual(expect.objectContaining({ type: "RenderSmoothedTrack", track: processedTrack }));
+    const completed = updateApp(confirmed.model, {
+      type: "TrackSmoothingApplied",
+      requestId: loaded.model.trackRequestId,
+      sourceTrack: track,
+      options: enabled.model.trackSmoothingOptions,
+      spiralFitParameters: enabled.model.spiralFitParameters,
+      track: processedTrack,
+    });
+    expect(completed.model.processedTrack).toBe(processedTrack);
+    expect(completed.model.proposedTrackApplied).toBe(true);
     expect(viewApp(applied.model).trackSmoothingOptions.smoothGradient).toBe(true);
   });
 
@@ -333,7 +414,7 @@ describe("Elm-style application state", () => {
     expect(failed.model.isTrackSmoothingPending).toBe(false);
   });
 
-  it("exposes the original route's anomaly count for the option help popup", () => {
+  it("does not report route anomalies until mapped-road evidence is available", () => {
     const anomalousTrack: Track = Object.freeze({
       name: "Anomalous route",
       points: Object.freeze([
@@ -351,13 +432,18 @@ describe("Elm-style application state", () => {
       fileName: file.name,
     });
 
-    expect(viewApp(loaded.model).anomalousPointCount).toBe(1);
+    expect(viewApp(loaded.model).anomalousPointCount).toBe(0);
   });
 
   it("downloads the processed route with its original filename only when updates are complete", () => {
     const loaded = loadTrack().model;
     const processedTrack: Track = Object.freeze({ ...track, name: "Smoothed route" });
-    const ready = Object.freeze({ ...loaded, processedTrack });
+    const ready = Object.freeze({
+      ...loaded,
+      processedTrack,
+      proposedTrack: processedTrack,
+      proposedTrackApplied: true,
+    });
 
     expect(viewApp(createAppModel()).downloadDisabled).toBe(true);
     expect(updateApp(Object.freeze({ ...ready, isTrackSmoothingPending: true }), {

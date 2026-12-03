@@ -15,80 +15,33 @@
           <span>GPX<span class="brand-light">simplyMagic</span></span>
         </a>
         <h1 id="viewer-route-title" class="topbar-route-title">No route loaded</h1>
-        <a class="coffee-button" href="https://www.buymeacoffee.com/Peterward" target="_blank" rel="noopener noreferrer" aria-label="Buy me a coffee" title="Buy me a coffee">
-          <span class="coffee-button-icon" aria-hidden="true">☕</span>
-          <span class="coffee-button-label">Buy me a coffee</span>
-        </a>
+        <div class="topbar-actions">
+          <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
+          <label class="open-button" for="gpx-file">Open GPX</label>
+          <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
+          <a class="coffee-button" href="https://www.buymeacoffee.com/Peterward" target="_blank" rel="noopener noreferrer" aria-label="Buy me a coffee" title="Buy me a coffee">
+            <span class="coffee-button-icon" aria-hidden="true">☕</span>
+            <span class="coffee-button-label">Buy me a coffee</span>
+          </a>
+        </div>
       </header>
 
       <main class="workspace">
         <p id="status-message" class="visually-hidden" role="status" aria-live="polite">Ready when you are — open a GPX route.</p>
-        <aside id="track-smoothing-panel" class="track-smoothing-panel" aria-labelledby="track-smoothing-title">
-          <h2 id="track-smoothing-title">Course smoothing</h2>
-          <p class="smoothing-intro">Choose any combination. Each change rebuilds every view from the original GPX.</p>
-          <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
-          <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
-          <div class="smoothing-options">
-            <label class="smoothing-option" for="smooth-obvious-anomalies" hidden>
-              <input id="smooth-obvious-anomalies" type="checkbox" data-smoothing-option="removeAnomalies" disabled />
-              <span class="smoothing-option-copy"><strong>Remove obvious anomalies</strong><small>Remove backtracking points over 120°</small></span>
-              <span id="smooth-obvious-anomalies-help" class="smoothing-help" tabindex="0" role="img" aria-label="Information about obvious anomalies" title="The detected count appears here after loading a route. Removes points with direction changes over 120 degrees before other course corrections.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-triangle-area">
-              <input id="smooth-triangle-area" type="checkbox" data-smoothing-option="simplifyByTriangleArea" disabled />
-              <span class="smoothing-option-copy"><strong>Shape-preserving prune</strong><small>Remove the least significant points · up to 5%</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about triangle-area simplification" title="Ranks each point by the 3D area of the triangle formed with its adjacent points. Removes the smallest-area candidates first, in one pass, without removing adjacent points; at most 5% of the current route is removed.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-minimum-point-spacing" hidden>
-              <input id="smooth-minimum-point-spacing" type="checkbox" data-smoothing-option="minimumPointSpacing" disabled />
-              <span class="smoothing-option-copy"><strong>Minimum point spacing</strong><small>Keep route point gaps under 10 m</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about minimum point spacing" title="Add new points as required so that there is never more than 10m spacing.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-road-alignment">
-              <input id="smooth-road-alignment" type="checkbox" data-smoothing-option="alignToRoads" disabled />
-              <span class="smoothing-option-copy"><strong>Align to road centre lines</strong><small>OpenStreetMap roads · up to 5 m</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about road alignment" title="Moves each track point to the nearest mapped OpenStreetMap road centre line within 5 metres. Points with no nearby road remain unchanged.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-dem-elevations">
-              <input id="smooth-dem-elevations" type="checkbox" data-smoothing-option="useDemElevations" disabled />
-              <span class="smoothing-option-copy"><strong>Use digital height data</strong><small>LiDAR where available, then Terrarium</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about digital height data" title="Uses LiDAR elevation data where available, then AWS Terrarium as fallback. Short data gaps are interpolated; uncovered endpoints and large gaps keep their GPX heights.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-turn-radius" hidden>
-              <input id="smooth-turn-radius" type="checkbox" data-smoothing-option="minimumTurnRadius" disabled />
-              <span class="smoothing-option-copy"><strong>Round tight turns</strong><small>Add points for a 3 m minimum radius</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about turn smoothing" title="Replaces sharp corners with inserted points on a smoother arc. The arc can use up to one third of each adjoining segment; corners without enough room for a 3 metre radius are left unchanged.">i</span>
-            </label>
-            <label class="smoothing-option" for="smooth-straights-spirals">
-              <input id="smooth-straights-spirals" type="checkbox" data-smoothing-option="fitStraightsAndSpirals" disabled />
-              <span class="smoothing-option-copy"><strong>Fit straights and spirals</strong><small>Prefer sweeping curves; straighten only very large radii</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about straight and spiral fitting" title="Smooths measured route curvature into gradual Euler-spiral transitions, preserving sustained bends. Very large-radius bends may be replaced by straights only when they stay within the maximum translation. Both sliders are hard limits; if no fit satisfies them, this option is switched off and the reason is shown below.">i</span>
-            </label>
-            <div class="spiral-fit-settings">
-              <label class="smoothing-range" for="spiral-fit-maximum-translation">
-                <span>Maximum translation <output id="spiral-fit-maximum-translation-value" for="spiral-fit-maximum-translation">5 m</output></span>
-                <input id="spiral-fit-maximum-translation" type="range" min="1" max="20" step="1" value="5" disabled />
-              </label>
-              <label class="smoothing-range" for="spiral-fit-minimum-radius">
-                <span>Minimum radius <output id="spiral-fit-minimum-radius-value" for="spiral-fit-minimum-radius">5 m</output></span>
-                <input id="spiral-fit-minimum-radius" type="range" min="2" max="30" step="1" value="5" disabled />
-              </label>
-            </div>
-            <label class="smoothing-option" for="smooth-gradients">
-              <input id="smooth-gradients" type="checkbox" data-smoothing-option="smoothGradient" disabled />
-              <span class="smoothing-option-copy"><strong>Smooth gradient changes</strong><small>Spread transitions with inserted points</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about gradient smoothing" title="Adds points around grade changes to distribute the transition over up to one third of each adjoining segment, instead of changing slope abruptly at one point.">i</span>
-            </label>
-          </div>
-          <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Load a GPX route to enable course corrections.</p>
-          <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
-        </aside>
         <section class="viewer-panel" aria-label="Route, terrain, first-person ride, and elevation profile views">
           <div class="viewer-toolbar">
             <div class="view-switch" role="tablist" aria-label="Choose a view">
               <button id="show-route-view" type="button" role="tab" aria-controls="route-view-panel" aria-selected="true" tabindex="0">3D Route</button>
               <button id="show-map-view" type="button" role="tab" aria-controls="terrain-view-panel" aria-selected="false" tabindex="-1">Map + Terrain</button>
               <button id="show-ride-view" type="button" role="tab" aria-controls="route-view-panel" aria-selected="false" tabindex="-1">Ride</button>
+            </div>
+            <div class="proposal-controls">
+              <div id="route-comparison-legend" class="route-comparison-legend" hidden aria-label="Route comparison">
+                <span id="route-comparison-current" class="route-comparison-key route-comparison-loaded">Loaded GPX</span>
+                <span id="route-comparison-proposed" class="route-comparison-key route-comparison-preview">Proposed preview</span>
+              </div>
+              <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Open a GPX to prepare route corrections.</p>
+              <button id="apply-proposed-changes" class="apply-proposed-changes" type="button" disabled>Apply proposed changes</button>
             </div>
           </div>
           <div id="viewer" class="views-composite">

@@ -23,6 +23,9 @@ export type OpenStreetMapRoad = Readonly<{
   points: readonly MapPoint[];
   highway: string;
   surface: string | null;
+  bridge?: boolean;
+  tunnel?: boolean;
+  layer?: number | null;
   bounds: Readonly<{ minX: number; maxX: number; minZ: number; maxZ: number }>;
 }>;
 export type OpenStreetMapFeatures = Readonly<{
@@ -208,6 +211,7 @@ const createRoad = (
   points: readonly MapPoint[],
   highway: string,
   surface: string | null,
+  tags: Readonly<Record<string, string>>,
 ): OpenStreetMapRoad => {
   const bounds = points.reduce((result, point) => ({
     minX: Math.min(result.minX, point.x),
@@ -220,7 +224,18 @@ const createRoad = (
     minZ: Number.POSITIVE_INFINITY,
     maxZ: Number.NEGATIVE_INFINITY,
   });
-  return Object.freeze({ points, highway, surface, bounds: Object.freeze(bounds) });
+  const isTagged = (value: string | undefined): boolean =>
+    value !== undefined && value.trim() !== "" && !["no", "false", "0"].includes(value.trim().toLowerCase());
+  const parsedLayer = tags.layer === undefined || tags.layer.trim() === "" ? Number.NaN : Number(tags.layer);
+  return Object.freeze({
+    points,
+    highway,
+    surface,
+    bridge: isTagged(tags.bridge),
+    tunnel: isTagged(tags.tunnel),
+    layer: Number.isInteger(parsedLayer) ? parsedLayer : null,
+    bounds: Object.freeze(bounds),
+  });
 };
 
 const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData): OpenStreetMapFeatures => {
@@ -246,6 +261,7 @@ const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData)
         Object.freeze(element.geometry?.map((point) => toScenePoint(point, geometry)) ?? []),
         tags.highway,
         tags.surface ?? tags["surface:middle"] ?? null,
+        tags,
       ));
     }
     const polygons = getElementPolygons(element);
