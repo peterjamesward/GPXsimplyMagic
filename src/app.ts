@@ -1,4 +1,5 @@
 import { getTrackSummary, type Track } from "./gpx";
+import type { RoadDrivingSide } from "./openStreetMap";
 import { getTrackDistanceAtLocation, type RideStartLocation } from "./rideStartPoint";
 import {
   advanceRidePlayback,
@@ -38,6 +39,7 @@ export type AppModel = Readonly<{
   reversalAnalysisAvailable: boolean | null;
   reversalDistancesMeters: readonly number[];
   trackSmoothingOptions: TrackSmoothingOptions;
+  countryDrivingSide: RoadDrivingSide | null;
   trackSmoothingError: string | null;
   isTrackSmoothingPending: boolean;
   totalDistanceMeters: number;
@@ -62,6 +64,8 @@ export type AppMessage =
   | Readonly<{ type: "RevertAppliedChanges" }>
   | Readonly<{ type: "CorrectionStrengthChanged"; strengthPercent: number }>
   | Readonly<{ type: "TrackSmoothingOptionChanged"; option: TrackSmoothingOption; enabled: boolean }>
+  | Readonly<{ type: "TrackLaneAlignmentChanged"; alignment: Exclude<TrackSmoothingOptions["laneAlignment"], "country"> }>
+  | Readonly<{ type: "RouteDrivingSideDetected"; drivingSide: RoadDrivingSide | null }>
   | Readonly<{ type: "RefreshTrackSmoothing" }>
   | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track; reversalAnalysisAvailable: boolean; reversalDistancesMeters: readonly number[] }>
   | Readonly<{ type: "TrackPreviewRendered"; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track }>
@@ -124,6 +128,7 @@ export const createAppModel = (
   reversalAnalysisAvailable: null,
   reversalDistancesMeters: Object.freeze([]),
   trackSmoothingOptions,
+  countryDrivingSide: null,
   trackSmoothingError: null,
   isTrackSmoothingPending: false,
   totalDistanceMeters: 0,
@@ -150,12 +155,52 @@ const updated = (model: AppModel, effects: readonly AppEffect[] = []): AppUpdate
 const status = (message: string, isError = false): AppStatus => Object.freeze({ message, isError });
 
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
-  left.alignToRoads === right.alignToRoads && left.useDemElevations === right.useDemElevations;
+  left.alignToRoads === right.alignToRoads &&
+  left.useDemElevations === right.useDemElevations &&
+  left.laneAlignment === right.laneAlignment;
 
 const matchesSmoothingRequest = (
   requestOptions: TrackSmoothingOptions,
   modelOptions: TrackSmoothingOptions,
 ): boolean => areTrackSmoothingOptionsEqual(requestOptions, modelOptions);
+
+const requestTrackSmoothingOptionsUpdate = (
+  model: AppModel,
+  trackSmoothingOptions: TrackSmoothingOptions,
+): AppUpdate => {
+  if (areTrackSmoothingOptionsEqual(model.trackSmoothingOptions, trackSmoothingOptions)) return unchanged(model);
+  const sourceTrack = model.track;
+  const totalDistanceMeters = sourceTrack === null
+    ? model.totalDistanceMeters
+    : getTrackSummary(sourceTrack.points).distanceKm * 1000;
+  const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
+  return updated({
+    ...model,
+    processedTrack: sourceTrack,
+    trackSmoothingOptions,
+    proposedTrack: null,
+    previewTrack: null,
+    trackBlendPlan: null,
+    proposedTrackApplied: false,
+    appliedCorrectionStrengthPercent: null,
+    previewRequestId: model.previewRequestId + 1,
+    trackSmoothingError: null,
+    isTrackSmoothingPending: sourceTrack !== null,
+    totalDistanceMeters,
+    playback,
+    temporaryRideStartDistanceMeters: sourceTrack === null || model.temporaryRideStartLocation === null
+      ? model.temporaryRideStartDistanceMeters
+      : getTrackDistanceAtLocation(sourceTrack.points, model.temporaryRideStartLocation, model.temporaryRideStartDistanceMeters),
+  }, sourceTrack === null ? [] : [
+    { type: "RenderTrackBaseline", track: sourceTrack, requestId: model.trackRequestId },
+    {
+      type: "ComputeTrackSmoothing",
+      track: sourceTrack,
+      requestId: model.trackRequestId,
+      options: trackSmoothingOptions,
+    },
+  ]);
+};
 
 export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
   switch (message.type) {
@@ -175,6 +220,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       }
       const totalDistanceMeters = getTrackSummary(message.track.points).distanceKm * 1000;
       const playback = setRidePlaybackSpeed(createRidePlaybackState(), model.playback.speedKilometersPerHour);
+      const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, laneAlignment: "country" as const });
       return updated({
         ...model,
         track: message.track,
@@ -189,6 +235,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         previewRequestId: model.previewRequestId + 1,
         reversalAnalysisAvailable: null,
         reversalDistancesMeters: Object.freeze([]),
+        trackSmoothingOptions,
+        countryDrivingSide: null,
         trackSmoothingError: null,
         isTrackSmoothingPending: true,
         totalDistanceMeters,
@@ -208,7 +256,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
           type: "ComputeTrackSmoothing" as const,
           track: message.track,
           requestId: message.requestId,
-          options: model.trackSmoothingOptions,
+          options: trackSmoothingOptions,
         },
         { type: "ResetRideFrameClock" },
         { type: "SetRidePaused", paused: true },
@@ -352,38 +400,17 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
     case "TrackSmoothingOptionChanged": {
       if (model.trackSmoothingOptions[message.option] === message.enabled) return unchanged(model);
       const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, [message.option]: message.enabled });
-      const sourceTrack = model.track;
-      const totalDistanceMeters = sourceTrack === null
-        ? model.totalDistanceMeters
-        : getTrackSummary(sourceTrack.points).distanceKm * 1000;
-      const playback = setRidePlaybackDistance(model.playback, model.playback.distanceMeters, totalDistanceMeters);
-      return updated({
-        ...model,
-        processedTrack: sourceTrack,
-        trackSmoothingOptions,
-        proposedTrack: null,
-        previewTrack: null,
-        trackBlendPlan: null,
-        proposedTrackApplied: false,
-        appliedCorrectionStrengthPercent: null,
-        previewRequestId: model.previewRequestId + 1,
-        trackSmoothingError: null,
-        isTrackSmoothingPending: sourceTrack !== null,
-        totalDistanceMeters,
-        playback,
-        temporaryRideStartDistanceMeters: sourceTrack === null || model.temporaryRideStartLocation === null
-          ? model.temporaryRideStartDistanceMeters
-          : getTrackDistanceAtLocation(sourceTrack.points, model.temporaryRideStartLocation, model.temporaryRideStartDistanceMeters),
-      }, sourceTrack === null ? [] : [
-        { type: "RenderTrackBaseline", track: sourceTrack, requestId: model.trackRequestId },
-        {
-          type: "ComputeTrackSmoothing",
-          track: sourceTrack,
-          requestId: model.trackRequestId,
-          options: trackSmoothingOptions,
-        },
-      ]);
+      return requestTrackSmoothingOptionsUpdate(model, trackSmoothingOptions);
     }
+    case "TrackLaneAlignmentChanged":
+      return requestTrackSmoothingOptionsUpdate(model, Object.freeze({
+        ...model.trackSmoothingOptions,
+        laneAlignment: message.alignment,
+      }));
+    case "RouteDrivingSideDetected":
+      return model.countryDrivingSide === message.drivingSide
+        ? unchanged(model)
+        : updated({ ...model, countryDrivingSide: message.drivingSide });
     case "RefreshTrackSmoothing":
       return model.track === null || model.proposedTrackApplied
         ? unchanged(model)

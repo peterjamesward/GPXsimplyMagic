@@ -29,6 +29,15 @@
           <h2 id="track-smoothing-title">Course smoothing</h2>
           <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
           <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
+          <fieldset class="lane-alignment-control" aria-describedby="lane-alignment-status">
+            <legend>Lane alignment</legend>
+            <div class="lane-alignment-switch">
+              <label><input type="radio" name="lane-alignment" value="left" data-lane-alignment="left" /><span>Left</span></label>
+              <label><input type="radio" name="lane-alignment" value="centre" data-lane-alignment="centre" /><span>Centre</span></label>
+              <label><input type="radio" name="lane-alignment" value="right" data-lane-alignment="right" /><span>Right</span></label>
+            </div>
+            <small id="lane-alignment-status">Uses country driving rules when available.</small>
+          </fieldset>
           <div class="smoothing-options">
             <div id="reversal-summary" class="smoothing-option reversal-summary" hidden>
               <span class="smoothing-option-copy"><strong>Mapped-road reversals</strong><small id="reversal-count">0 locations</small></span>

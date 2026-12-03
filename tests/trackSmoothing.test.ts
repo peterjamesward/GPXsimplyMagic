@@ -192,10 +192,13 @@ describe("track smoothing", () => {
     const track = createTrack(makePoints([[0, 5], [10, 5], [20, 5], [30, 5]]));
     const geometry = createTrackMeshData(track.points);
     const roads = [makeRoad([[0, 0], [30, 0]], geometry.projection)];
-    const context = { projection: geometry.projection, roads };
+    const context = { projection: geometry.projection, roads, drivingSide: "right" as const };
 
     const unchanged = createTrackProposal(track, defaultTrackSmoothingOptions, context).track;
-    const snapped = createTrackProposal(track, Object.freeze({ ...defaultTrackSmoothingOptions, alignToRoads: true }), context).track;
+    const roadAlignedOptions = Object.freeze({ ...defaultTrackSmoothingOptions, alignToRoads: true });
+    const snapped = createTrackProposal(track, roadAlignedOptions, context).track;
+    const leftAligned = createTrackProposal(track, Object.freeze({ ...roadAlignedOptions, laneAlignment: "left" as const }), context).track;
+    const centreAligned = createTrackProposal(track, Object.freeze({ ...roadAlignedOptions, laneAlignment: "centre" as const }), context).track;
     const directSnap = alignTrackPointsToRoads(track.points, roads, geometry.projection);
     const tooFar = makePoints([[0, 5.1], [10, 5.1]]);
 
@@ -203,6 +206,8 @@ describe("track smoothing", () => {
     expect(unchanged.points.every((point) => Math.abs(point.latitude * 111_320) > 1)).toBe(true);
     expect(snapped.points[0].latitude * 111_320).toBeCloseTo(0, 1);
     expect(snapped.points.slice(1, -1).every((point) => Math.abs(point.latitude * 111_320 + 1.5) < 0.2)).toBe(true);
+    expect(leftAligned.points.slice(1, -1).every((point) => Math.abs(point.latitude * 111_320 - 1.5) < 0.2)).toBe(true);
+    expect(centreAligned.points.slice(1, -1).every((point) => Math.abs(point.latitude * 111_320) < 0.2)).toBe(true);
     expect(snapped.points.at(-1)!.latitude * 111_320).toBeCloseTo(0, 1);
     expect(directSnap.map((point) => point.elevationMeters)).toEqual(track.points.map((point) => point.elevationMeters));
     expect(alignTrackPointsToRoads(tooFar, roads, geometry.projection)).toBe(tooFar);

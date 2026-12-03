@@ -120,6 +120,35 @@ describe("Elm-style application state", () => {
     }));
   });
 
+  it("defaults lane alignment to the detected country side and recomputes manual choices", () => {
+    const loaded = loadTrack().model;
+    expect(loaded.trackSmoothingOptions.laneAlignment).toBe("country");
+    expect(viewApp(loaded).laneAlignment).toBeNull();
+
+    const countryKnown = updateApp(loaded, { type: "RouteDrivingSideDetected", drivingSide: "left" });
+    expect(viewApp(countryKnown.model).laneAlignment).toBe("left");
+    expect(viewApp(countryKnown.model).laneAlignmentDescription).toContain("left-hand traffic");
+
+    const manual = updateApp(countryKnown.model, { type: "TrackLaneAlignmentChanged", alignment: "right" });
+    expect(manual.model.trackSmoothingOptions.laneAlignment).toBe("right");
+    expect(viewApp(manual.model).laneAlignment).toBe("right");
+    expect(viewApp(manual.model).laneAlignmentDescription).toContain("Manual lane alignment");
+    expect(manual.effects).toContainEqual(expect.objectContaining({
+      type: "ComputeTrackSmoothing",
+      options: expect.objectContaining({ laneAlignment: "right" }),
+    }));
+
+    const nextRouteRequested = updateApp(manual.model, { type: "OpenTrackRequested", file });
+    const nextRoute = updateApp(nextRouteRequested.model, {
+      type: "TrackParsed",
+      requestId: nextRouteRequested.model.trackRequestId,
+      track,
+      fileName: file.name,
+    });
+    expect(nextRoute.model.trackSmoothingOptions.laneAlignment).toBe("country");
+    expect(nextRoute.model.countryDrivingSide).toBeNull();
+  });
+
   it("applies the selected blend, previews later strength changes, and treats zero percent as revert", () => {
     const loaded = loadTrack().model;
     const optimizedTrack: Track = Object.freeze({
@@ -361,7 +390,7 @@ describe("Elm-style application state", () => {
         type: "ComputeTrackSmoothing",
         track,
         requestId: loaded.model.trackRequestId,
-        options: { alignToRoads: false, useDemElevations: true },
+        options: { alignToRoads: false, useDemElevations: true, laneAlignment: "country" },
       },
     ]);
 

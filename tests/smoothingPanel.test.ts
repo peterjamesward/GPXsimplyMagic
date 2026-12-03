@@ -8,13 +8,15 @@ describe("course smoothing controls", () => {
     const document = new DOMParser().parseFromString(html, "text/html");
     const panel = document.querySelector("#track-smoothing-panel")!;
     const open = panel.querySelector("label[for='gpx-file']")!;
+    const laneAlignment = panel.querySelector(".lane-alignment-control")!;
     const options = panel.querySelector(".smoothing-options")!;
     const strength = panel.querySelector("#correction-strength")!;
     const apply = panel.querySelector("#apply-proposed-changes")!;
     const download = panel.querySelector("#download-track")!;
     const close = panel.querySelector("#close-controls")!;
 
-    expect(open.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(open.compareDocumentPosition(laneAlignment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(laneAlignment.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(options.compareDocumentPosition(strength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(strength.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(apply.compareDocumentPosition(download) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -39,5 +41,14 @@ describe("course smoothing controls", () => {
     expect(correctionStrength?.min).toBe("0");
     expect(correctionStrength?.max).toBe("100");
     expect(correctionStrength?.value).toBe("100");
+  });
+
+  it("provides a three-way lane alignment selector with a country-driven default", () => {
+    const document = new DOMParser().parseFromString(html, "text/html");
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("[data-lane-alignment]")];
+
+    expect(inputs.map((input) => input.value)).toEqual(["left", "centre", "right"]);
+    expect(inputs.every((input) => input.name === "lane-alignment" && !input.checked)).toBe(true);
+    expect(document.querySelector("#lane-alignment-status")?.textContent).toContain("country driving rules");
   });
 });

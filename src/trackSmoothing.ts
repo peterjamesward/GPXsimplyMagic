@@ -7,8 +7,14 @@ import {
   type RoadSpatialIndex,
 } from "./trackSpiralFit";
 
+export type LaneAlignment = "left" | "centre" | "right";
+export type LaneAlignmentPreference = LaneAlignment | "country";
 export type TrackSmoothingOption = "alignToRoads" | "useDemElevations";
-export type TrackSmoothingOptions = Readonly<Record<TrackSmoothingOption, boolean>>;
+export type TrackSmoothingOptions = Readonly<{
+  alignToRoads: boolean;
+  useDemElevations: boolean;
+  laneAlignment: LaneAlignmentPreference;
+}>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
   roads?: readonly OpenStreetMapRoad[];
@@ -54,6 +60,7 @@ type RoadTraversal = Readonly<{
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
   alignToRoads: false,
   useDemElevations: false,
+  laneAlignment: "country",
 });
 
 export const maximumAveragePointSpacingMeters = 5;
@@ -843,6 +850,9 @@ export const createTrackProposal = (
   context: TrackSmoothingContext,
 ): TrackSmoothingResult => {
   const roads = context.roads ?? [];
+  const laneAlignment = options.laneAlignment === "country"
+    ? context.drivingSide ?? null
+    : options.laneAlignment;
   const anomalyAnalysis = analyzeAnomalies(track.points, roads, context.projection);
   let points: readonly TrackPoint[] = anomalyAnalysis.retainedIndices.map((index) => track.points[index]);
   points = removeSmallestAreaPoints(points);
@@ -856,14 +866,14 @@ export const createTrackProposal = (
     points,
     context.projection,
     options.alignToRoads ? roadIndex : undefined,
-    context.drivingSide ?? "right",
+    laneAlignment,
   );
   points = getMappedRoadReversalDistances(fittedPoints, roads, context.projection).length > baselineReversalCount
     ? fitTrackWithStraightsAndSpirals(
       points,
       context.projection,
       options.alignToRoads ? roadIndex : undefined,
-      context.drivingSide ?? "right",
+      laneAlignment,
       false,
     )
     : fittedPoints;

@@ -1,6 +1,6 @@
 import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
-import type { TrackSmoothingOptions } from "./trackSmoothing";
+import type { LaneAlignment, TrackSmoothingOptions } from "./trackSmoothing";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -19,6 +19,9 @@ export type AppView = Readonly<{
   reversalAnalysisAvailable: boolean | null;
   reversalDistancesMeters: readonly number[];
   trackSmoothingOptions: TrackSmoothingOptions;
+  laneAlignment: LaneAlignment | null;
+  laneAlignmentDescription: string;
+  laneAlignmentDisabled: boolean;
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -87,6 +90,15 @@ export const viewApp = (model: AppModel): AppView => {
     reversalAnalysisAvailable: model.reversalAnalysisAvailable,
     reversalDistancesMeters: model.reversalDistancesMeters,
     trackSmoothingOptions: model.trackSmoothingOptions,
+    laneAlignment: model.trackSmoothingOptions.laneAlignment === "country"
+      ? model.countryDrivingSide
+      : model.trackSmoothingOptions.laneAlignment,
+    laneAlignmentDescription: model.trackSmoothingOptions.laneAlignment !== "country"
+      ? "Manual lane alignment applies where a mapped or shared GPX centreline is available."
+      : model.countryDrivingSide === null
+        ? "Country driving side unavailable; retaining recorded passage positions."
+        : `Country default: ${model.countryDrivingSide}-hand traffic.`,
+    laneAlignmentDisabled: !isRouteLoaded,
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,

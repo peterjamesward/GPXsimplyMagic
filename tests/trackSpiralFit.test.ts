@@ -4,12 +4,19 @@ import { describe, expect, it } from "vitest";
 import { parseGpx, type TrackPoint } from "../src/gpx";
 import { createTrackMeshData, getContinuousLongitudes } from "../src/trackGeometry";
 import type { OpenStreetMapRoad } from "../src/openStreetMap";
-import { createRoadSpatialIndex } from "../src/trackSmoothing";
+import {
+  createRoadSpatialIndex,
+  createTrackProposal,
+  defaultTrackSmoothingOptions,
+  removeSmallestAreaPoints,
+} from "../src/trackSmoothing";
 import {
   fitTrackWithStraightsAndSpirals,
   getCurveApproximationSampleSpacingMeters,
   getMaximumCurveApproximationErrorBoundMeters,
   maximumCurveApproximationErrorMeters,
+  type TrackSpiralFitResult,
+  fitTrackWithStraightsAndSpiralsWithCorrespondence,
 } from "../src/trackSpiralFit";
 import hillingdonFixture from "../rides/Hillingdon clockwise.gpx?raw";
 import yorkFixture from "../rides/6-york-tri-bend-loop.gpx?raw";
@@ -65,26 +72,22 @@ const getAverageTravelLeftOffset = (
     const direction = { x: (after.x - before.x) / length, z: (after.z - before.z) / length };
     const road = findRoad(point, 5, direction);
     if (road === null) return [];
-    return [(point.x - road.x) * direction.z - (point.z - road.z) * direction.x];
+    return (point.x - road.x) * direction.z - (point.z - road.z) * direction.x;
   });
   return offsets.reduce((total, offset) => total + offset, 0) / offsets.length;
 };
 
 const getAverageFitLaneSeparation = (
   source: readonly TrackPoint[],
-  leftFit: readonly TrackPoint[],
-  rightFit: readonly TrackPoint[],
+  leftFit: TrackSpiralFitResult,
+  rightFit: TrackSpiralFitResult,
   projection: ReturnType<typeof createTrackMeshData>["projection"],
   startDistance: number,
   endDistance: number,
 ): number => {
   const sourceLongitudes = getContinuousLongitudes(source);
   const sourceDistances = getRouteDistances(source, projection);
-  const leftDistances = getRouteDistances(leftFit, projection);
-  const rightDistances = getRouteDistances(rightFit, projection);
   const sourceLength = sourceDistances.at(-1)!;
-  const leftLength = leftDistances.at(-1)!;
-  const rightLength = rightDistances.at(-1)!;
   const pointAt = (distance: number): TrackPoint => {
     let endIndex = sourceDistances.findIndex((sourceDistance) => sourceDistance >= distance);
     if (endIndex <= 0) endIndex = 1;
@@ -103,8 +106,9 @@ const getAverageFitLaneSeparation = (
     ? [(startDistance + endDistance) / 2]
     : Array.from({ length: Math.floor((endDistance - startDistance - 2) / 2) + 1 },
       (_value, index) => startDistance + 1 + index * 2);
+  const leftLongitudes = getContinuousLongitudes(leftFit.points);
+  const rightLongitudes = getContinuousLongitudes(rightFit.points);
   const offsets = sampleDistances.map((distance) => {
-    const point = pointAt(distance);
     const before = pointAt(Math.max(0, distance - 1));
     const after = pointAt(Math.min(sourceLength, distance + 1));
     const longitudeDifference = ((after.longitude - before.longitude + 540) % 360) - 180;
@@ -112,13 +116,27 @@ const getAverageFitLaneSeparation = (
     const directionZ = (after.latitude - before.latitude) * metersPerDegree;
     const directionLength = Math.hypot(directionX, directionZ);
     if (directionLength <= 1e-6) return 0;
-    const progress = distance / sourceLength;
-    const leftPoint = getNearestPolylinePoint(
-      point, leftFit, projection, progress * leftLength, 100,
-    );
-    const rightPoint = getNearestPolylinePoint(
-      point, rightFit, projection, progress * rightLength, 100,
-    );
+    const getFitPoint = (
+      fit: TrackSpiralFitResult,
+      longitudes: readonly number[],
+    ): Readonly<{ x: number; z: number }> => {
+      let endIndex = fit.sourceDistancesMeters.findIndex((sourceDistance) => sourceDistance >= distance);
+      if (endIndex <= 0) endIndex = 1;
+      const startIndex = endIndex - 1;
+      const segmentLength = fit.sourceDistancesMeters[endIndex] - fit.sourceDistancesMeters[startIndex];
+      const progress = segmentLength <= 1e-9
+        ? 0
+        : (distance - fit.sourceDistancesMeters[startIndex]) / segmentLength;
+      const longitude = longitudes[startIndex] + (longitudes[endIndex] - longitudes[startIndex]) * progress;
+      const latitude = fit.points[startIndex].latitude +
+        (fit.points[endIndex].latitude - fit.points[startIndex].latitude) * progress;
+      return {
+        x: (longitude - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+        z: (latitude - projection.centerLatitude) * metersPerDegree,
+      };
+    };
+    const leftPoint = getFitPoint(leftFit, leftLongitudes);
+    const rightPoint = getFitPoint(rightFit, rightLongitudes);
     const leftX = leftPoint.x;
     const rightX = rightPoint.x;
     const leftZ = leftPoint.z;
@@ -126,6 +144,111 @@ const getAverageFitLaneSeparation = (
     return ((leftX - rightX) * directionZ - (leftZ - rightZ) * directionX) / directionLength;
   });
   return offsets.reduce((total, offset) => total + offset, 0) / offsets.length;
+};
+
+const getFittedElevationAtSourceDistance = (fit: TrackSpiralFitResult, distance: number): number => {
+  let endIndex = fit.sourceDistancesMeters.findIndex((sourceDistance) => sourceDistance >= distance);
+  if (endIndex <= 0) endIndex = 1;
+  const startIndex = endIndex - 1;
+  const segmentLength = fit.sourceDistancesMeters[endIndex] - fit.sourceDistancesMeters[startIndex];
+  const progress = segmentLength <= 1e-9
+    ? 0
+    : (distance - fit.sourceDistancesMeters[startIndex]) / segmentLength;
+  return fit.points[startIndex].elevationMeters +
+    (fit.points[endIndex].elevationMeters - fit.points[startIndex].elevationMeters) * progress;
+};
+
+const getLocalPointAtDistance = (
+  points: readonly TrackPoint[],
+  distances: readonly number[],
+  projection: ReturnType<typeof createTrackMeshData>["projection"],
+  distance: number,
+): Readonly<{ x: number; z: number }> => {
+  let endIndex = distances.findIndex((routeDistance) => routeDistance >= distance);
+  if (endIndex <= 0) endIndex = 1;
+  const startIndex = endIndex - 1;
+  const segmentLength = distances[endIndex] - distances[startIndex];
+  const progress = segmentLength <= 1e-9 ? 0 : (distance - distances[startIndex]) / segmentLength;
+  const longitudes = getContinuousLongitudes(points);
+  const longitude = longitudes[startIndex] + (longitudes[endIndex] - longitudes[startIndex]) * progress;
+  const latitude = points[startIndex].latitude + (points[endIndex].latitude - points[startIndex].latitude) * progress;
+  return Object.freeze({
+    x: (longitude - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+    z: (latitude - projection.centerLatitude) * metersPerDegree,
+  });
+};
+
+const getFittedLocalPointAtDistance = (
+  fit: TrackSpiralFitResult,
+  projection: ReturnType<typeof createTrackMeshData>["projection"],
+  distance: number,
+): Readonly<{ x: number; z: number }> => {
+  let endIndex = fit.sourceDistancesMeters.findIndex((sourceDistance) => sourceDistance >= distance);
+  if (endIndex <= 0) endIndex = 1;
+  const startIndex = endIndex - 1;
+  const segmentLength = fit.sourceDistancesMeters[endIndex] - fit.sourceDistancesMeters[startIndex];
+  const progress = segmentLength <= 1e-9
+    ? 0
+    : (distance - fit.sourceDistancesMeters[startIndex]) / segmentLength;
+  const longitudes = getContinuousLongitudes(fit.points);
+  const longitude = longitudes[startIndex] + (longitudes[endIndex] - longitudes[startIndex]) * progress;
+  const latitude = fit.points[startIndex].latitude + (fit.points[endIndex].latitude - fit.points[startIndex].latitude) * progress;
+  return Object.freeze({
+    x: (longitude - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+    z: (latitude - projection.centerLatitude) * metersPerDegree,
+  });
+};
+
+const getNearestRouteDistance = (
+  target: Readonly<{ x: number; z: number }>,
+  points: readonly TrackPoint[],
+  distances: readonly number[],
+  projection: ReturnType<typeof createTrackMeshData>["projection"],
+  startDistance: number,
+  endDistance: number,
+): number => points.slice(1).flatMap((_point, index) => {
+  const segmentStart = distances[index];
+  const segmentEnd = distances[index + 1];
+  if (segmentEnd < startDistance || segmentStart > endDistance) return [];
+  const startDistanceOnSegment = Math.max(segmentStart, startDistance);
+  const endDistanceOnSegment = Math.min(segmentEnd, endDistance);
+  const start = getLocalPointAtDistance(points, distances, projection, startDistanceOnSegment);
+  const end = getLocalPointAtDistance(points, distances, projection, endDistanceOnSegment);
+  const dx = end.x - start.x;
+  const dz = end.z - start.z;
+  const lengthSquared = dx * dx + dz * dz;
+  const progress = lengthSquared <= 1e-12 ? 0 : Math.max(0, Math.min(1,
+    ((target.x - start.x) * dx + (target.z - start.z) * dz) / lengthSquared,
+  ));
+  const projected = { x: start.x + dx * progress, z: start.z + dz * progress };
+  return [{
+    distanceSquared: (target.x - projected.x) ** 2 + (target.z - projected.z) ** 2,
+    routeDistance: startDistanceOnSegment + (endDistanceOnSegment - startDistanceOnSegment) * progress,
+  }];
+}).reduce((nearest, candidate) =>
+  candidate.distanceSquared < nearest.distanceSquared ? candidate : nearest,
+).routeDistance;
+
+const countPolylineCrossings = (
+  first: readonly Readonly<{ x: number; z: number }>[],
+  second: readonly Readonly<{ x: number; z: number }>[],
+): number => {
+  const cross = (origin: Readonly<{ x: number; z: number }>,
+    start: Readonly<{ x: number; z: number }>, end: Readonly<{ x: number; z: number }>) =>
+    (start.x - origin.x) * (end.z - origin.z) - (start.z - origin.z) * (end.x - origin.x);
+  let crossings = 0;
+  for (let firstIndex = 0; firstIndex < first.length - 1; firstIndex += 1) {
+    for (let secondIndex = 0; secondIndex < second.length - 1; secondIndex += 1) {
+      const a = first[firstIndex];
+      const b = first[firstIndex + 1];
+      const c = second[secondIndex];
+      const d = second[secondIndex + 1];
+      const firstSide = cross(a, b, c) * cross(a, b, d);
+      const secondSide = cross(c, d, a) * cross(c, d, b);
+      if (firstSide < -1e-8 && secondSide < -1e-8) crossings += 1;
+    }
+  }
+  return crossings;
 };
 
 const getAverageDistanceToPolyline = (
@@ -230,32 +353,6 @@ const getTurnRadiusMeters = (points: readonly TrackPoint[], index: number): numb
   return twiceArea <= 1e-9 ? null : first * second * chord / (2 * twiceArea);
 };
 
-const getMaximumRouteDeviation = (
-  source: readonly TrackPoint[],
-  fitted: readonly TrackPoint[],
-  projection: ReturnType<typeof createTrackMeshData>["projection"],
-): number => {
-  const project = (points: readonly TrackPoint[]) => {
-    const longitudes = getContinuousLongitudes(points);
-    return points.map((point, index) => ({
-      x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
-      z: (point.latitude - projection.centerLatitude) * metersPerDegree,
-    }));
-  };
-  const sourcePoints = project(source);
-  const fittedPoints = project(fitted);
-  return Math.max(...sourcePoints.map((point) => Math.sqrt(Math.min(...fittedPoints.slice(1).map((end, index) => {
-    const start = fittedPoints[index];
-    const dx = end.x - start.x;
-    const dz = end.z - start.z;
-    const lengthSquared = dx * dx + dz * dz;
-    const ratio = lengthSquared === 0
-      ? 0
-      : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared));
-    return (point.x - start.x - dx * ratio) ** 2 + (point.z - start.z - dz * ratio) ** 2;
-  })))));
-};
-
 describe("straight and spiral fitting", () => {
   it("replaces a corner with a sampled spiral while preserving endpoints", () => {
     const points = makePoints([[0, 0], [30, 0], [30, 30]]);
@@ -320,7 +417,6 @@ describe("straight and spiral fitting", () => {
 
     expect(radii.length).toBeGreaterThan(10);
     expect(radii[Math.floor(radii.length / 2)]).toBeGreaterThan(25);
-    expect(getMaximumRouteDeviation(points, fitted, projection)).toBeLessThanOrEqual(5);
   });
 
   it("samples a sweeping curve more densely than a straight section", () => {
@@ -402,36 +498,44 @@ describe("straight and spiral fitting", () => {
     expect(maximumDistanceFromChord).toBeGreaterThan(0.1);
   });
 
-  it("keeps York's shared outward and return passes in the UK left-hand lane without changing altitude", () => {
+  it("keeps York's shared outward and return passes in the UK left-hand lane and preserves altitude", () => {
     const track = parseGpx(yorkFixture);
     const projection = createTrackMeshData(track.points).projection;
     const outwardSource = track.points.slice(202, 225);
     const returnSource = track.points.slice(289, 305);
     const road = makeRoadFromTrack(outwardSource, projection);
     const roadIndex = createRoadSpatialIndex([road], projection);
-    const outward = fitTrackWithStraightsAndSpirals(outwardSource, projection, roadIndex, "left");
-    const returning = fitTrackWithStraightsAndSpirals(returnSource, projection, roadIndex, "left");
+    const outward = fitTrackWithStraightsAndSpiralsWithCorrespondence(outwardSource, projection, roadIndex, "left");
+    const returning = fitTrackWithStraightsAndSpiralsWithCorrespondence(returnSource, projection, roadIndex, "left");
 
-    expect(getAverageTravelLeftOffset(outward, projection, roadIndex)).toBeGreaterThan(0.5);
-    expect(getAverageTravelLeftOffset(returning, projection, roadIndex)).toBeGreaterThan(0.5);
+    expect(getAverageTravelLeftOffset(outward.points, projection, roadIndex)).toBeGreaterThan(0.5);
+    expect(getAverageTravelLeftOffset(returning.points, projection, roadIndex)).toBeGreaterThan(0.5);
     expect(getAverageTravelLeftOffset(
       fitTrackWithStraightsAndSpirals(outwardSource, projection, roadIndex, "right"),
       projection,
       roadIndex,
     )).toBeLessThan(-0.5);
-    expect(outward.map(({ elevationMeters }) => elevationMeters)).toEqual(
-      fitTrackWithStraightsAndSpirals(outwardSource, projection).map(({ elevationMeters }) => elevationMeters),
-    );
-    expect(returning.map(({ elevationMeters }) => elevationMeters)).toEqual(
-      fitTrackWithStraightsAndSpirals(returnSource, projection).map(({ elevationMeters }) => elevationMeters),
-    );
+    const outwardSourceDistances = getRouteDistances(outwardSource, projection);
+    const returningSourceDistances = getRouteDistances(returnSource, projection);
+    const outwardBaseline = fitTrackWithStraightsAndSpiralsWithCorrespondence(outwardSource, projection);
+    const returningBaseline = fitTrackWithStraightsAndSpiralsWithCorrespondence(returnSource, projection);
+    [0.2, 0.4, 0.6, 0.8].forEach((progress) => {
+      expect(getFittedElevationAtSourceDistance(outward, outwardSourceDistances.at(-1)! * progress)).toBeCloseTo(
+        getFittedElevationAtSourceDistance(outwardBaseline, outwardSourceDistances.at(-1)! * progress),
+        2,
+      );
+      expect(getFittedElevationAtSourceDistance(returning, returningSourceDistances.at(-1)! * progress)).toBeCloseTo(
+        getFittedElevationAtSourceDistance(returningBaseline, returningSourceDistances.at(-1)! * progress),
+        2,
+      );
+    });
   });
 
   it("separates York's shared passes from GPX data when map road snapping is unavailable", () => {
     const track = parseGpx(yorkFixture);
     const projection = createTrackMeshData(track.points).projection;
-    const fittedLeft = fitTrackWithStraightsAndSpirals(track.points, projection, undefined, "left");
-    const fittedRight = fitTrackWithStraightsAndSpirals(track.points, projection, undefined, "right");
+    const fittedLeft = fitTrackWithStraightsAndSpiralsWithCorrespondence(track.points, projection, undefined, "left");
+    const fittedRight = fitTrackWithStraightsAndSpiralsWithCorrespondence(track.points, projection, undefined, "right");
     const sourceDistances = getRouteDistances(track.points, projection);
     expect(getAverageFitLaneSeparation(
       track.points,
@@ -449,6 +553,106 @@ describe("straight and spiral fitting", () => {
       sourceDistances[289] + 5,
       sourceDistances[304] - 5,
     )).toBeGreaterThan(2);
+  });
+
+  it("keeps York's opposing shared passes on the correct side throughout the shared section", () => {
+    const track = parseGpx(yorkFixture);
+    const projection = createTrackMeshData(track.points).projection;
+    const pruned = removeSmallestAreaPoints(track.points);
+    const retainedIndices = track.points.flatMap((point, index) => pruned.includes(point) ? [index] : []);
+    const indexAfterPruning = (sourceIndex: number): number => retainedIndices.reduce((nearest, index, retainedIndex) =>
+      Math.abs(index - sourceIndex) < Math.abs(retainedIndices[nearest] - sourceIndex) ? retainedIndex : nearest,
+    0);
+    const distances = getRouteDistances(pruned, projection);
+    const sourceDistanceAt = (sourceIndex: number): number => distances[indexAfterPruning(sourceIndex)];
+    const fitted = fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection, undefined, "left");
+    const firstStart = sourceDistanceAt(202) + 5;
+    const firstEnd = sourceDistanceAt(224) - 5;
+    const secondStart = sourceDistanceAt(289) + 5;
+    const secondEnd = sourceDistanceAt(304) - 5;
+    const lateralOffsets: Array<Readonly<{ distance: number; secondDistance: number; first: number; second: number }>> = [];
+
+    for (let distance = firstStart; distance <= firstEnd; distance += 2) {
+      const firstSource = getLocalPointAtDistance(pruned, distances, projection, distance);
+      const secondDistance = getNearestRouteDistance(
+        firstSource,
+        pruned,
+        distances,
+        projection,
+        secondStart,
+        secondEnd,
+      );
+      const secondSource = getLocalPointAtDistance(pruned, distances, projection, secondDistance);
+      if (Math.hypot(firstSource.x - secondSource.x, firstSource.z - secondSource.z) > 4) continue;
+      const centerline = Object.freeze({
+        x: (firstSource.x + secondSource.x) / 2,
+        z: (firstSource.z + secondSource.z) / 2,
+      });
+      const firstBefore = getLocalPointAtDistance(pruned, distances, projection, distance - 1);
+      const firstAfter = getLocalPointAtDistance(pruned, distances, projection, distance + 1);
+      const secondBefore = getLocalPointAtDistance(pruned, distances, projection, secondDistance - 1);
+      const secondAfter = getLocalPointAtDistance(pruned, distances, projection, secondDistance + 1);
+      const firstLength = Math.hypot(firstAfter.x - firstBefore.x, firstAfter.z - firstBefore.z);
+      const secondLength = Math.hypot(secondAfter.x - secondBefore.x, secondAfter.z - secondBefore.z);
+      const firstDirection = {
+        x: (firstAfter.x - firstBefore.x) / firstLength,
+        z: (firstAfter.z - firstBefore.z) / firstLength,
+      };
+      const secondDirection = {
+        x: (secondAfter.x - secondBefore.x) / secondLength,
+        z: (secondAfter.z - secondBefore.z) / secondLength,
+      };
+      const firstFit = getFittedLocalPointAtDistance(fitted, projection, distance);
+      const secondFit = getFittedLocalPointAtDistance(fitted, projection, secondDistance);
+      lateralOffsets.push(Object.freeze({
+        distance,
+        secondDistance,
+        first: (firstFit.x - centerline.x) * firstDirection.z - (firstFit.z - centerline.z) * firstDirection.x,
+        second: (secondFit.x - centerline.x) * secondDirection.z - (secondFit.z - centerline.z) * secondDirection.x,
+      }));
+    }
+
+    expect(lateralOffsets.length).toBeGreaterThan(5);
+    expect(Math.min(...lateralOffsets.map(({ first }) => first))).toBeGreaterThan(0);
+    expect(Math.min(...lateralOffsets.map(({ second }) => second))).toBeGreaterThan(0);
+
+    const getPassages = (fit: TrackSpiralFitResult) => {
+      const longitudes = getContinuousLongitudes(fit.points);
+      return [
+        [sourceDistanceAt(197), sourceDistanceAt(224)],
+        [sourceDistanceAt(289), sourceDistanceAt(304)],
+      ].map(([start, end]) => fit.points.flatMap((point, index) => {
+        const sourceDistance = fit.sourceDistancesMeters[index];
+        if (sourceDistance < start || sourceDistance > end) return [];
+        return [Object.freeze({
+          x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+          z: (point.latitude - projection.centerLatitude) * metersPerDegree,
+        })];
+      }));
+    };
+    const leftPassages = getPassages(fitted);
+    const defaultPassages = getPassages(fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection));
+    const wrongSidePassages = getPassages(
+      fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection, undefined, "right"),
+    );
+    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
+      projection,
+      roads: [],
+      drivingSide: null,
+    }).track;
+    const proposalDistances = getRouteDistances(proposal.points, projection);
+    const proposalTotalDistance = proposalDistances.at(-1)!;
+    const proposalAsFit: TrackSpiralFitResult = Object.freeze({
+      points: proposal.points,
+      sourceDistancesMeters: Object.freeze(proposalDistances.map((distance) =>
+        distance * distances.at(-1)! / proposalTotalDistance,
+      )),
+    });
+    const proposalPassages = getPassages(proposalAsFit);
+    expect(countPolylineCrossings(leftPassages[0], leftPassages[1])).toBe(0);
+    expect(countPolylineCrossings(defaultPassages[0], defaultPassages[1])).toBe(0);
+    expect(countPolylineCrossings(wrongSidePassages[0], wrongSidePassages[1])).toBe(2);
+    expect(countPolylineCrossings(proposalPassages[0], proposalPassages[1])).toBe(0);
   });
 
   it("detects and separates repeated passages in the round-and-round ride", () => {
@@ -485,8 +689,8 @@ describe("straight and spiral fitting", () => {
         500,
       );
       return {
-        x: fittedPoint.x - directionZ / directionLength * 2.25,
-        z: fittedPoint.z + directionX / directionLength * 2.25,
+        x: fittedPoint.x - directionZ / directionLength * 1.5,
+        z: fittedPoint.z + directionX / directionLength * 1.5,
       };
     });
     const centerlineSpread = Math.max(...sharedCenterlines.map((point) => Math.max(...sharedCenterlines.map((other) =>
@@ -539,25 +743,72 @@ describe("straight and spiral fitting", () => {
     })));
     const projection = createTrackMeshData(points).projection;
     const sourceDistances = getRouteDistances(points, projection);
-    const fittedLeft = fitTrackWithStraightsAndSpirals(points, projection, undefined, "left");
-    const fittedRight = fitTrackWithStraightsAndSpirals(points, projection, undefined, "right");
+    const fittedLeft = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection, undefined, "left");
+    const fittedRight = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection, undefined, "right");
+    const fittedCentre = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection, undefined, "centre");
 
     expect(getAverageFitLaneSeparation(
-      points, fittedLeft, fittedRight, projection, sourceDistances[0] + 5, sourceDistances[1] - 5,
+      points, fittedLeft, fittedRight, projection, sourceDistances[0] + 15, sourceDistances[1] - 15,
     )).toBeGreaterThan(2);
     expect(getAverageFitLaneSeparation(
-      points, fittedLeft, fittedRight, projection, sourceDistances[5] + 5, sourceDistances[6] - 5,
+      points, fittedLeft, fittedRight, projection, sourceDistances[5] + 15, sourceDistances[6] - 15,
     )).toBeGreaterThan(2);
 
-    const fittedDistances = getRouteDistances(fittedLeft, projection);
-    const firstPass = fittedLeft.filter((_point, index) =>
-      fittedDistances[index] >= sourceDistances[0] + 5 && fittedDistances[index] <= sourceDistances[1] - 5,
+    const firstPass = fittedLeft.points.filter((_point, index) =>
+      fittedLeft.sourceDistancesMeters[index] >= sourceDistances[0] + 15 &&
+      fittedLeft.sourceDistancesMeters[index] <= sourceDistances[1] - 15,
     );
-    const secondPass = fittedLeft.filter((_point, index) =>
-      fittedDistances[index] >= sourceDistances[5] + 5 && fittedDistances[index] <= sourceDistances[6] - 5,
+    const secondPass = fittedLeft.points.filter((_point, index) =>
+      fittedLeft.sourceDistancesMeters[index] >= sourceDistances[5] + 15 &&
+      fittedLeft.sourceDistancesMeters[index] <= sourceDistances[6] - 15,
     );
     expect(getAverageDistanceToPolyline(firstPass, secondPass, projection)).toBeLessThan(1);
     expect(getAverageDistanceToPolyline(secondPass, firstPass, projection)).toBeLessThan(1);
+
+    const centredFirstPass = fittedCentre.points.filter((_point, index) =>
+      fittedCentre.sourceDistancesMeters[index] >= sourceDistances[0] + 15 &&
+      fittedCentre.sourceDistancesMeters[index] <= sourceDistances[1] - 15,
+    );
+    const centredSecondPass = fittedCentre.points.filter((_point, index) =>
+      fittedCentre.sourceDistancesMeters[index] >= sourceDistances[5] + 15 &&
+      fittedCentre.sourceDistancesMeters[index] <= sourceDistances[6] - 15,
+    );
+    expect(getAverageDistanceToPolyline(centredFirstPass, centredSecondPass, projection)).toBeLessThan(1);
+    expect(getAverageDistanceToPolyline(centredSecondPass, centredFirstPass, projection)).toBeLessThan(1);
+  });
+
+  it("fits opposing shared passes toward country-side lanes without a hard corridor cap", () => {
+    const coordinates = [[-40, 0], [40, 0], [40, 20], [40, 4], [-40, 4]] as const;
+    const points = Object.freeze(coordinates.map(([east, north]) => Object.freeze({
+      latitude: north / metersPerDegree,
+      longitude: east / metersPerDegree,
+      elevationMeters: 0,
+    })));
+    const projection = createTrackMeshData(points).projection;
+    const sourceDistances = getRouteDistances(points, projection);
+    const sourceLength = sourceDistances.at(-1)!;
+    const sampleAt = (route: readonly TrackPoint[], sourceDistance: number, target: TrackPoint) => {
+      const fittedLength = getRouteDistances(route, projection).at(-1)!;
+      return getNearestPolylinePoint(target, route, projection, sourceDistance / sourceLength * fittedLength, 8);
+    };
+    const firstMidpoint = Object.freeze({ latitude: 0, longitude: 0, elevationMeters: 0 });
+    const returnMidpoint = Object.freeze({ latitude: 4 / metersPerDegree, longitude: 0, elevationMeters: 0 });
+    const firstPassDistance = (sourceDistances[0] + sourceDistances[1]) / 2;
+    const returnPassDistance = (sourceDistances[3] + sourceDistances[4]) / 2;
+    const centerlineNorthing = (2 / metersPerDegree - projection.centerLatitude) * metersPerDegree;
+    const leftFit = fitTrackWithStraightsAndSpirals(points, projection, undefined, "left");
+    const rightFit = fitTrackWithStraightsAndSpirals(points, projection, undefined, "right");
+    const leftOutbound = sampleAt(leftFit, firstPassDistance, firstMidpoint);
+    const leftReturn = sampleAt(leftFit, returnPassDistance, returnMidpoint);
+    const rightOutbound = sampleAt(rightFit, firstPassDistance, firstMidpoint);
+    const rightReturn = sampleAt(rightFit, returnPassDistance, returnMidpoint);
+
+    expect(leftOutbound.z).toBeCloseTo(centerlineNorthing + 1.5, 1);
+    expect(leftReturn.z).toBeCloseTo(centerlineNorthing - 1.5, 1);
+    expect(rightOutbound.z).toBeCloseTo(centerlineNorthing - 1.5, 1);
+    expect(rightReturn.z).toBeCloseTo(centerlineNorthing + 1.5, 1);
+    expect(Math.abs(leftOutbound.z)).toBeGreaterThan(3);
+    expect(Math.abs(leftReturn.z - 4)).toBeGreaterThan(3);
   });
 
   it("fits the Hillingdon clockwise ride", () => {

@@ -1,6 +1,5 @@
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
 import type { TrackPoint } from "./gpx";
-import { createRouteConstraintIndex } from "./routeConstraints";
 
 export type RoadSpatialMatch = Readonly<{ x: number; z: number; distanceMeters: number }>;
 export type RoadSpatialIndex = (
@@ -8,8 +7,17 @@ export type RoadSpatialIndex = (
   maximumDistanceMeters?: number,
   direction?: Readonly<{ x: number; z: number }>,
 ) => RoadSpatialMatch | null;
+export type TrackSpiralFitResult = Readonly<{
+  points: readonly TrackPoint[];
+  sourceDistancesMeters: readonly number[];
+}>;
 
 type LocalPoint = Readonly<{ x: number; z: number; elevationMeters: number }>;
+type TrafficSide = "left" | "centre" | "right" | null;
+type LocalTrackSpiralFitResult = Readonly<{
+  points: readonly LocalPoint[];
+  sourceDistancesMeters: readonly number[];
+}>;
 type TurnImpulse = Readonly<{
   stationMeters: number;
   angleRadians: number;
@@ -18,17 +26,17 @@ type TurnImpulse = Readonly<{
 type CurvatureEvent = Readonly<{ stationMeters: number; slopeChange: number }>;
 type RoutePassageMatch = Readonly<{ partnerIndices: readonly number[] }>;
 type RoutePassageCandidate = Readonly<{ partnerIndex: number; progressDirection: -1 | 1; score: number }>;
-type RoutePassageGuidance = Readonly<{ points: readonly LocalPoint[]; unconstrained: readonly boolean[] }>;
+type RoutePassageGuidance = Readonly<{ points: readonly LocalPoint[]; hasSharedPassages: boolean }>;
 
 const earthMetersPerDegree = 111_320;
 const maximumFitSampleSpacingMeters = 2;
 export const maximumCurveApproximationErrorMeters = 0.005;
 const curvatureTransitionHalfLengthMeters = 12;
-const maximumRouteDeviationMeters = 5;
 const roadCorridorSearchRadiusMeters = 15;
 const roadHalfWidthMeters = 3;
 const preferredLaneOffsetMeters = roadHalfWidthMeters / 2;
-const repeatedPassageLaneOffsetMeters = roadHalfWidthMeters * 0.75;
+const repeatedPassageLaneOffsetMeters = preferredLaneOffsetMeters;
+const spiralGuideSoftnessMeters = 0.5;
 const routePassageCellSizeMeters = 4;
 const routePassageMatchDistanceMeters = 4;
 const routePassageElevationToleranceMeters = 4;
@@ -208,13 +216,76 @@ const getPointAtDistance = (
   });
 };
 
+const getValueAtDistance = (
+  values: readonly number[],
+  sampleDistances: readonly number[],
+  distance: number,
+): number => {
+  let low = 0;
+  let high = sampleDistances.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (sampleDistances[middle] < distance) low = middle + 1;
+    else high = middle;
+  }
+  const endIndex = Math.max(1, low);
+  const startIndex = endIndex - 1;
+  const startDistance = sampleDistances[startIndex];
+  const endDistance = sampleDistances[endIndex];
+  const progress = endDistance <= startDistance
+    ? 0
+    : Math.max(0, Math.min(1, (distance - startDistance) / (endDistance - startDistance)));
+  return values[startIndex] + (values[endIndex] - values[startIndex]) * progress;
+};
+
+const getPointNearestRouteStation = (
+  point: LocalPoint,
+  routePoints: readonly LocalPoint[],
+  routeDistances: readonly number[],
+  station: number,
+): LocalPoint => {
+  const searchStart = Math.max(0, station - routePassageCandidateClusterGapMeters);
+  const searchEnd = station + routePassageCandidateClusterGapMeters;
+  let low = 0;
+  let high = routePoints.length - 2;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (routeDistances[middle + 1] < searchStart) low = middle + 1;
+    else high = middle;
+  }
+
+  let nearest: LocalPoint | null = null;
+  let nearestDistanceSquared = Number.POSITIVE_INFINITY;
+  for (let index = low; index < routePoints.length - 1 && routeDistances[index] <= searchEnd; index += 1) {
+    const start = routePoints[index];
+    const end = routePoints[index + 1];
+    const dx = end.x - start.x;
+    const dz = end.z - start.z;
+    const lengthSquared = dx * dx + dz * dz;
+    const progress = lengthSquared <= 1e-12
+      ? 0
+      : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.z - start.z) * dz) / lengthSquared));
+    const projected = Object.freeze({
+      x: start.x + dx * progress,
+      z: start.z + dz * progress,
+      elevationMeters: start.elevationMeters + (end.elevationMeters - start.elevationMeters) * progress,
+    });
+    const distanceSquared = (point.x - projected.x) ** 2 + (point.z - projected.z) ** 2;
+    if (distanceSquared < nearestDistanceSquared) {
+      nearest = projected;
+      nearestDistanceSquared = distanceSquared;
+    }
+  }
+  return nearest ?? getPointAtDistance(routePoints, routeDistances, station);
+};
+
 const constrainToRoadCorridor = (
   sourcePoints: readonly LocalPoint[],
   sourceDistances: readonly number[],
   fittedPoints: readonly LocalPoint[],
   stations: readonly number[],
   findRoad: RoadSpatialIndex,
-  trafficSide: "left" | "right",
+  trafficSide: TrafficSide,
   routePassageMatches: readonly (RoutePassageMatch | null)[],
 ): readonly LocalPoint[] => Object.freeze(fittedPoints.map((point, index) => {
   if (routePassageMatches[index] !== null) return point;
@@ -230,25 +301,14 @@ const constrainToRoadCorridor = (
 
   const offsetX = point.x - road.x;
   const offsetZ = point.z - road.z;
-  const directionX = direction.x;
-  const directionZ = direction.z;
-  const leftX = directionZ;
-  const leftZ = -directionX;
-  const signedLeftOffset = offsetX * leftX + offsetZ * leftZ;
-  const side = trafficSide === "left" ? 1 : -1;
-  const laneOffset = side * Math.max(
-    preferredLaneOffsetMeters,
-    Math.min(roadHalfWidthMeters, side * signedLeftOffset),
-  );
-  const maximumAlongOffset = Math.sqrt(roadHalfWidthMeters ** 2 - laneOffset ** 2);
-  const alongOffset = Math.max(-maximumAlongOffset, Math.min(
-    maximumAlongOffset,
-    offsetX * directionX + offsetZ * directionZ,
-  ));
+  const leftX = direction.z;
+  const leftZ = -direction.x;
+  const side = trafficSide === "left" ? 1 : trafficSide === "right" ? -1 : 0;
+  const alongOffset = offsetX * direction.x + offsetZ * direction.z;
   return Object.freeze({
     ...point,
-    x: road.x + directionX * alongOffset + leftX * laneOffset,
-    z: road.z + directionZ * alongOffset + leftZ * laneOffset,
+    x: road.x + direction.x * alongOffset + leftX * side * preferredLaneOffsetMeters,
+    z: road.z + direction.z * alongOffset + leftZ * side * preferredLaneOffsetMeters,
   });
 }));
 
@@ -375,30 +435,100 @@ const createRoutePassageMatches = (
   return Object.freeze(matches);
 };
 
-const constrainToRoutePassages = (
+const createSharedPassageLaneGuides = (
   sourcePoints: readonly LocalPoint[],
   sourceDistances: readonly number[],
-  fittedPoints: readonly LocalPoint[],
+  baseGuide: readonly LocalPoint[],
   stations: readonly number[],
   passageMatches: readonly (RoutePassageMatch | null)[],
-  trafficSide: "left" | "right",
+  trafficSide: TrafficSide,
 ): RoutePassageGuidance => {
-  const strengths = new Array<number>(passageMatches.length).fill(0);
-  const rawCenterlines = new Array<LocalPoint | null>(passageMatches.length).fill(null);
+  if (trafficSide === null) {
+    return Object.freeze({
+      points: baseGuide,
+      hasSharedPassages: passageMatches.some((match) => match !== null),
+    });
+  }
+  const relatedSamples = passageMatches.map((_match, index) => new Set([index]));
   passageMatches.forEach((match, index) => {
     if (match === null) return;
-    const source = getPointAtDistance(sourcePoints, sourceDistances, stations[index]);
-    const passagePoints = [source, ...match.partnerIndices.map((partnerIndex) =>
-      getPointAtDistance(sourcePoints, sourceDistances, stations[partnerIndex]),
-    )];
-    rawCenterlines[index] = Object.freeze({
-      x: passagePoints.reduce((total, passagePoint) => total + passagePoint.x, 0) / passagePoints.length,
-      z: passagePoints.reduce((total, passagePoint) => total + passagePoint.z, 0) / passagePoints.length,
-      elevationMeters: source.elevationMeters,
+    match.partnerIndices.forEach((partnerIndex) => {
+      relatedSamples[index].add(partnerIndex);
+      relatedSamples[partnerIndex].add(index);
     });
   });
-  const fittedCenterlines = [...rawCenterlines];
+  const centerlineSamples = relatedSamples.map((sampleIndices, index) => {
+    if (sampleIndices.size === 1) return null;
+    const point = getPointAtDistance(sourcePoints, sourceDistances, stations[index]);
+    const contributions = [point, ...[...sampleIndices]
+      .filter((sampleIndex) => sampleIndex !== index)
+      .map((sampleIndex) => getPointNearestRouteStation(
+        point,
+        sourcePoints,
+        sourceDistances,
+        stations[sampleIndex],
+      ))];
+    return Object.freeze({
+      x: contributions.reduce((total, point) => total + point.x, 0) / contributions.length,
+      z: contributions.reduce((total, point) => total + point.z, 0) / contributions.length,
+      elevationMeters: contributions.reduce((total, point) => total + point.elevationMeters, 0) / contributions.length,
+    });
+  });
 
+  const strengths = new Array<number>(passageMatches.length).fill(0);
+  for (let startIndex = 0; startIndex < passageMatches.length;) {
+    if (centerlineSamples[startIndex] === null) {
+      startIndex += 1;
+      continue;
+    }
+    let endIndex = startIndex;
+    while (endIndex + 1 < passageMatches.length && centerlineSamples[endIndex + 1] !== null) endIndex += 1;
+    const runLength = stations[endIndex] - stations[startIndex];
+    const transitionLength = Math.min(curvatureTransitionHalfLengthMeters, runLength / 4);
+    for (let index = startIndex; index <= endIndex; index += 1) {
+      const distanceFromEnd = stations[endIndex] - stations[index];
+      const transitionProgress = transitionLength <= 1e-6
+        ? 1
+        : Math.min(stations[index] - stations[startIndex], distanceFromEnd) / transitionLength;
+      const clampedProgress = Math.max(0, Math.min(1, transitionProgress));
+      strengths[index] = clampedProgress * clampedProgress * (3 - 2 * clampedProgress);
+    }
+    startIndex = endIndex + 1;
+  }
+
+  let guidedCount = 0;
+  const points = Object.freeze(baseGuide.map((point, index) => {
+    const centerline = centerlineSamples[index];
+    if (centerline === null || strengths[index] === 0) return point;
+    const station = stations[index];
+    const before = getPointAtDistance(sourcePoints, sourceDistances, Math.max(0, station - 1));
+    const after = getPointAtDistance(sourcePoints, sourceDistances, Math.min(sourceDistances.at(-1)!, station + 1));
+    const directionLength = Math.hypot(after.x - before.x, after.z - before.z);
+    if (directionLength <= 1e-6) return point;
+    const directionX = (after.x - before.x) / directionLength;
+    const directionZ = (after.z - before.z) / directionLength;
+    const trafficFactor = trafficSide === "left" ? 1 : trafficSide === "right" ? -1 : 0;
+    const laneOffset = trafficFactor * repeatedPassageLaneOffsetMeters;
+    const targetX = centerline.x + directionZ * laneOffset;
+    const targetZ = centerline.z - directionX * laneOffset;
+    guidedCount += 1;
+    return Object.freeze({
+      ...point,
+      x: point.x + (targetX - point.x) * strengths[index],
+      z: point.z + (targetZ - point.z) * strengths[index],
+    });
+  }));
+  return Object.freeze({
+    points,
+    hasSharedPassages: guidedCount > 0,
+  });
+};
+
+const createSharedPassagePreservationWeights = (
+  passageMatches: readonly (RoutePassageMatch | null)[],
+  stations: readonly number[],
+): readonly number[] => {
+  const weights = new Array<number>(passageMatches.length).fill(0);
   for (let startIndex = 0; startIndex < passageMatches.length;) {
     if (passageMatches[startIndex] === null) {
       startIndex += 1;
@@ -406,60 +536,26 @@ const constrainToRoutePassages = (
     }
     let endIndex = startIndex;
     while (endIndex + 1 < passageMatches.length && passageMatches[endIndex + 1] !== null) endIndex += 1;
-    const centerlinePoints = rawCenterlines.slice(startIndex, endIndex + 1)
-      .filter((point): point is LocalPoint => point !== null);
-    const fittedCenterline = fitCenterlineWithEulerSpirals(centerlinePoints);
-    const sourceRunLength = stations[endIndex] - stations[startIndex];
-    for (let index = startIndex; index <= endIndex; index += 1) {
-      const progress = sourceRunLength <= 1e-6 ? 0 : (stations[index] - stations[startIndex]) / sourceRunLength;
-      fittedCenterlines[index] = getPointAtDistance(
-        fittedCenterline.points,
-        fittedCenterline.stations,
-        fittedCenterline.totalDistance * progress,
-      );
+    const transitionLength = Math.min(
+      curvatureTransitionHalfLengthMeters,
+      (stations[endIndex] - stations[startIndex]) / 4,
+    );
+    for (let index = startIndex; index <= endIndex; index += 1) weights[index] = 1;
+    for (let index = startIndex - 1; index >= 0; index -= 1) {
+      const progress = 1 - (stations[startIndex] - stations[index]) / transitionLength;
+      if (progress <= 0) break;
+      const clampedProgress = Math.max(0, Math.min(1, progress));
+      weights[index] = clampedProgress * clampedProgress * (3 - 2 * clampedProgress);
     }
-    for (let index = startIndex; index <= endIndex; index += 1) {
-      strengths[index] = 1;
+    for (let index = endIndex + 1; index < passageMatches.length; index += 1) {
+      const progress = 1 - (stations[index] - stations[endIndex]) / transitionLength;
+      if (progress <= 0) break;
+      const clampedProgress = Math.max(0, Math.min(1, progress));
+      weights[index] = clampedProgress * clampedProgress * (3 - 2 * clampedProgress);
     }
     startIndex = endIndex + 1;
   }
-  const sharedCenterlines = fittedCenterlines.map((centerline, index) => {
-    const match = passageMatches[index];
-    if (match === null || centerline === null) return centerline;
-    const counterparts = [centerline, ...match.partnerIndices
-      .map((partnerIndex) => fittedCenterlines[partnerIndex])
-      .filter((counterpart): counterpart is LocalPoint => counterpart !== null)];
-    return Object.freeze({
-      x: counterparts.reduce((total, counterpart) => total + counterpart.x, 0) / counterparts.length,
-      z: counterparts.reduce((total, counterpart) => total + counterpart.z, 0) / counterparts.length,
-      elevationMeters: centerline.elevationMeters,
-    });
-  });
-
-  const points = Object.freeze(fittedPoints.map((_point, index) => {
-    const match = passageMatches[index];
-    if (match === null) return _point;
-    const centerline = sharedCenterlines[index];
-    if (centerline === null) return _point;
-    const before = sharedCenterlines[Math.max(0, index - 1)] ?? centerline;
-    const after = sharedCenterlines[Math.min(sharedCenterlines.length - 1, index + 1)] ?? centerline;
-    const directionLength = Math.hypot(after.x - before.x, after.z - before.z);
-    if (directionLength <= 1e-6) return _point;
-    const directionX = (after.x - before.x) / directionLength;
-    const directionZ = (after.z - before.z) / directionLength;
-    const side = trafficSide === "left" ? 1 : -1;
-    const laneOffset = side * repeatedPassageLaneOffsetMeters;
-    const strength = strengths[index];
-    return Object.freeze({
-      ..._point,
-      x: _point.x + (centerline.x + directionZ * laneOffset - _point.x) * strength,
-      z: _point.z + (centerline.z - directionX * laneOffset - _point.z) * strength,
-    });
-  }));
-  return Object.freeze({
-    points,
-    unconstrained: Object.freeze(passageMatches.map((match, index) => match !== null && strengths[index] >= 1)),
-  });
+  return Object.freeze(weights);
 };
 
 const createFitStations = (
@@ -560,6 +656,23 @@ const integrateCurvature = (
   }));
 };
 
+const softenSpiralFitTowardGuide = (
+  fittedPoints: readonly LocalPoint[],
+  guidePoints: readonly LocalPoint[],
+): readonly LocalPoint[] => Object.freeze(fittedPoints.map((point, index) => {
+  const guide = guidePoints[index];
+  const offsetX = point.x - guide.x;
+  const offsetZ = point.z - guide.z;
+  const deviation = Math.hypot(offsetX, offsetZ);
+  const spiralWeight = 1 / (1 + (deviation / spiralGuideSoftnessMeters) ** 2);
+  return Object.freeze({
+    ...point,
+    x: guide.x + offsetX * spiralWeight,
+    z: guide.z + offsetZ * spiralWeight,
+    elevationMeters: guide.elevationMeters,
+  });
+}));
+
 const fitCenterlineWithEulerSpirals = (
   points: readonly LocalPoint[],
 ): Readonly<{ points: readonly LocalPoint[]; stations: readonly number[]; totalDistance: number }> => {
@@ -582,88 +695,14 @@ const fitCenterlineWithEulerSpirals = (
     const guideDirectionZ = guideEnd.z - guideStart.z;
     return fitDirectionX * guideDirectionX + fitDirectionZ * guideDirectionZ > 0;
   });
+  const guidedPoints = followsGuide ? softenSpiralFitTowardGuide(fittedPoints, stations.map((station) =>
+    getPointAtDistance(points, cumulativeDistances, station),
+  )) : points;
   return Object.freeze({
-    points: followsGuide ? fittedPoints : points,
+    points: guidedPoints,
     stations: followsGuide ? stations : cumulativeDistances,
     totalDistance,
   });
-};
-
-const retainRouteFidelityOutsideSharedPassages = (
-  baseline: readonly LocalPoint[],
-  candidate: readonly LocalPoint[],
-  unconstrained: readonly boolean[],
-): readonly LocalPoint[] => {
-  const bounded = candidate.map((point, index) => {
-    if (unconstrained[index]) return point;
-    const source = baseline[index];
-    const offsetX = point.x - source.x;
-    const offsetZ = point.z - source.z;
-    const distance = Math.hypot(offsetX, offsetZ);
-    const scale = distance <= maximumRouteDeviationMeters ? 1 : maximumRouteDeviationMeters / distance;
-    return Object.freeze({
-      x: source.x + offsetX * scale,
-      z: source.z + offsetZ * scale,
-      elevationMeters: point.elevationMeters,
-    });
-  });
-
-  return Object.freeze(bounded.map((point, index) => {
-    if (index === 0) return point;
-    const guide = baseline[index];
-    const previousGuide = baseline[index - 1];
-    const guideX = guide.x - previousGuide.x;
-    const guideZ = guide.z - previousGuide.z;
-    const outputX = point.x - bounded[index - 1].x;
-    const outputZ = point.z - bounded[index - 1].z;
-    return outputX * guideX + outputZ * guideZ > 0 ? point : guide;
-  }));
-};
-
-const retainGlobalRouteFidelity = (
-  source: readonly LocalPoint[],
-  sourceDistances: readonly number[],
-  baseline: readonly LocalPoint[],
-  candidate: readonly LocalPoint[],
-  stations: readonly number[],
-): readonly LocalPoint[] => {
-  const createIndex = (points: readonly LocalPoint[], distances: readonly number[]) => createRouteConstraintIndex(
-    points.map((point, index) => Object.freeze({
-      x: point.x,
-      y: point.elevationMeters,
-      z: point.z,
-      pointNumber: index + 1,
-      distanceMeters: distances[index],
-      gradientPercent: null,
-      altitudeMeters: point.elevationMeters,
-    })),
-  );
-  const sourceIndex = createIndex(source, sourceDistances);
-  const getMaximumDeviation = (points: readonly LocalPoint[], distances: readonly number[]): number => {
-    const fitIndex = createIndex(points, distances);
-    let maximum = 0;
-    for (const point of source) maximum = Math.max(maximum, fitIndex(point.x, point.z, 0).nearest.distance);
-    for (const point of points) maximum = Math.max(maximum, sourceIndex(point.x, point.z, 0).nearest.distance);
-    return maximum;
-  };
-  const blend = (strength: number): readonly LocalPoint[] => Object.freeze(candidate.map((point, index) => {
-    const original = baseline[index];
-    return Object.freeze({
-      x: original.x + (point.x - original.x) * strength,
-      z: original.z + (point.z - original.z) * strength,
-      elevationMeters: point.elevationMeters,
-    });
-  }));
-  if (getMaximumDeviation(candidate, stations) <= maximumRouteDeviationMeters) return candidate;
-
-  let validStrength = 0;
-  let invalidStrength = 1;
-  for (let iteration = 0; iteration < 12; iteration += 1) {
-    const strength = (validStrength + invalidStrength) / 2;
-    if (getMaximumDeviation(blend(strength), stations) <= maximumRouteDeviationMeters) validStrength = strength;
-    else invalidStrength = strength;
-  }
-  return blend(validStrength);
 };
 
 const buildCurvatureFit = (
@@ -671,30 +710,28 @@ const buildCurvatureFit = (
   cumulativeDistances: readonly number[],
   turns: readonly TurnImpulse[],
   findRoad?: RoadSpatialIndex,
-  trafficSide: "left" | "right" = "left",
+  trafficSide: TrafficSide = null,
   useRoutePassageGuidance = true,
-): readonly LocalPoint[] => {
+): LocalTrackSpiralFitResult => {
   const totalDistanceMeters = cumulativeDistances[cumulativeDistances.length - 1];
   const curvatureEvents = getCurvatureEvents(turns);
   const stations = createFitStations(totalDistanceMeters, turns, curvatureEvents);
-  const curvatures = getCurvatureAtStations(stations, turns, curvatureEvents);
-  const integrated = integrateCurvature(localPoints, cumulativeDistances, stations, curvatures);
   const baseline = Object.freeze(stations.map((station) => getPointAtDistance(localPoints, cumulativeDistances, station)));
   const routePassageMatches = useRoutePassageGuidance
     ? createRoutePassageMatches(localPoints, cumulativeDistances, stations)
     : Object.freeze(stations.map((): RoutePassageMatch | null => null));
   const roadGuided = findRoad === undefined
-    ? integrated
+    ? baseline
     : constrainToRoadCorridor(
       localPoints,
       cumulativeDistances,
-      integrated,
+      baseline,
       stations,
       findRoad,
       trafficSide,
       routePassageMatches,
     );
-  const passageGuided = constrainToRoutePassages(
+  const passageGuided = createSharedPassageLaneGuides(
     localPoints,
     cumulativeDistances,
     roadGuided,
@@ -702,27 +739,68 @@ const buildCurvatureFit = (
     routePassageMatches,
     trafficSide,
   );
-  return useRoutePassageGuidance
-    ? retainRouteFidelityOutsideSharedPassages(baseline, passageGuided.points, passageGuided.unconstrained)
-    : retainGlobalRouteFidelity(localPoints, cumulativeDistances, baseline, passageGuided.points, stations);
+  if (findRoad !== undefined || passageGuided.hasSharedPassages) {
+    const fittedGuide = fitCenterlineWithEulerSpirals(passageGuided.points);
+    const guideDistances = getCumulativeDistances(passageGuided.points);
+    const sourceDistancesMeters = Object.freeze(fittedGuide.stations.map((distance) =>
+      getValueAtDistance(stations, guideDistances, distance),
+    ));
+    const preservationWeights = trafficSide === null
+      ? createSharedPassagePreservationWeights(routePassageMatches, stations)
+      : null;
+    return Object.freeze({
+      points: Object.freeze(fittedGuide.points.map((point, index) => {
+        const sourceDistance = sourceDistancesMeters[index];
+        const original = preservationWeights === null
+          ? null
+          : getPointAtDistance(roadGuided, stations, sourceDistance);
+        const preservation = preservationWeights === null
+          ? 0
+          : getValueAtDistance(preservationWeights, stations, sourceDistance);
+        const source = getPointAtDistance(localPoints, cumulativeDistances, sourceDistance);
+        return Object.freeze({
+          x: original === null ? point.x : point.x + (original.x - point.x) * preservation,
+          z: original === null ? point.z : point.z + (original.z - point.z) * preservation,
+          elevationMeters: source.elevationMeters,
+        });
+      })),
+      sourceDistancesMeters,
+    });
+  }
+  return Object.freeze({
+    points: softenSpiralFitTowardGuide(integrateCurvature(
+      localPoints,
+      cumulativeDistances,
+      stations,
+      getCurvatureAtStations(stations, turns, curvatureEvents),
+    ), baseline),
+    sourceDistancesMeters: stations,
+  });
 };
 
-export const fitTrackWithStraightsAndSpirals = (
+export const fitTrackWithStraightsAndSpiralsWithCorrespondence = (
   points: readonly TrackPoint[],
   projection: TrackProjection,
   findRoad?: RoadSpatialIndex,
-  trafficSide: "left" | "right" = "right",
+  trafficSide: TrafficSide = null,
   useRoutePassageGuidance = true,
-): readonly TrackPoint[] => {
-  if (points.length < 3) return points;
+): TrackSpiralFitResult => {
+  if (points.length < 3) {
+    return Object.freeze({
+      points,
+      sourceDistancesMeters: Object.freeze(getCumulativeDistances(toLocalPoints(points, projection))),
+    });
+  }
 
   const localPoints = toLocalPoints(points, projection);
   const cumulativeDistances = getCumulativeDistances(localPoints);
   const totalDistanceMeters = cumulativeDistances[cumulativeDistances.length - 1];
-  if (totalDistanceMeters <= 1e-6) return points;
+  if (totalDistanceMeters <= 1e-6) {
+    return Object.freeze({ points, sourceDistancesMeters: cumulativeDistances });
+  }
 
   const turns = getTurnImpulses(localPoints, cumulativeDistances);
-  const fittedLocalPoints = buildCurvatureFit(
+  const fittedLocalRoute = buildCurvatureFit(
     localPoints,
     cumulativeDistances,
     turns,
@@ -731,8 +809,25 @@ export const fitTrackWithStraightsAndSpirals = (
     useRoutePassageGuidance,
   );
 
-  const fitted = fittedLocalPoints.map((point) => fromLocalPoint(point, projection));
+  const fitted = fittedLocalRoute.points.map((point) => fromLocalPoint(point, projection));
   fitted[0] = points[0];
   fitted[fitted.length - 1] = points[points.length - 1];
-  return Object.freeze(fitted);
+  return Object.freeze({
+    points: Object.freeze(fitted),
+    sourceDistancesMeters: fittedLocalRoute.sourceDistancesMeters,
+  });
 };
+
+export const fitTrackWithStraightsAndSpirals = (
+  points: readonly TrackPoint[],
+  projection: TrackProjection,
+  findRoad?: RoadSpatialIndex,
+  trafficSide: TrafficSide = null,
+  useRoutePassageGuidance = true,
+): readonly TrackPoint[] => fitTrackWithStraightsAndSpiralsWithCorrespondence(
+  points,
+  projection,
+  findRoad,
+  trafficSide,
+  useRoutePassageGuidance,
+).points;

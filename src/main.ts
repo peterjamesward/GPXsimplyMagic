@@ -65,6 +65,7 @@ import type { RideSceneRenderer } from "./rideRenderer";
 import {
   defaultTrackSmoothingOptions,
   createTrackProposal,
+  type LaneAlignment,
   type TrackSmoothingOption,
 } from "./trackSmoothing";
 import "./styles.css";
@@ -118,6 +119,8 @@ const smoothingOptionControls = [...document.querySelectorAll<HTMLInputElement>(
     input,
     option: input.dataset.smoothingOption as TrackSmoothingOption,
   }));
+const laneAlignmentControls = [...document.querySelectorAll<HTMLInputElement>("[data-lane-alignment]")];
+const laneAlignmentStatus = document.querySelector<HTMLElement>("#lane-alignment-status");
 
 if (
   canvas === null ||
@@ -162,7 +165,9 @@ if (
   reversalCount === null ||
   reversalInformation === null ||
   reversalSummary === null ||
-  smoothingOptionControls.length !== Object.keys(defaultTrackSmoothingOptions).length
+  laneAlignmentStatus === null ||
+  laneAlignmentControls.length !== 3 ||
+  smoothingOptionControls.length !== 2
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -214,6 +219,11 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   smoothingOptionControls.forEach(({ input, option }) => {
     input.checked = view.trackSmoothingOptions[option];
   });
+  laneAlignmentControls.forEach((input) => {
+    input.checked = view.laneAlignment === input.value;
+    input.disabled = view.laneAlignmentDisabled;
+  });
+  laneAlignmentStatus.textContent = view.laneAlignmentDescription;
   renderReversalSummary(
     reversalSummary,
     reversalCount,
@@ -896,6 +906,7 @@ const initializeViewer = async (): Promise<void> => {
         void loadOpenStreetMapFeatures(geometry, requestController.signal).then((features) => {
           if (requestId !== terrainRequestId) return;
           activeTerrainFeatures = features;
+          dispatch({ type: "RouteDrivingSideDetected", drivingSide: features.drivingSide });
           roadSmoothingDataReady = true;
           renderLandscape(
             bestTerrainDem,
@@ -913,6 +924,7 @@ const initializeViewer = async (): Promise<void> => {
             }, attempt * 1000);
             return;
           }
+          dispatch({ type: "RouteDrivingSideDetected", drivingSide: null });
           roadSmoothingDataReady = true;
           dispatch({ type: "SetStatus", message: "Map features remain unavailable; using procedural scenery and unsnapped routes." });
           refreshSmoothingWhenReady();
@@ -1189,6 +1201,13 @@ const initializeViewer = async (): Promise<void> => {
         option,
         enabled: input.checked,
       }));
+    });
+    laneAlignmentControls.forEach((input) => {
+      input.addEventListener("change", () => {
+        if (input.checked) {
+          dispatch({ type: "TrackLaneAlignmentChanged", alignment: input.value as LaneAlignment });
+        }
+      });
     });
     correctionStrengthSlider.addEventListener("input", () => dispatch({
       type: "CorrectionStrengthChanged",
