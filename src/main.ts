@@ -1008,6 +1008,7 @@ const initializeViewer = async (): Promise<void> => {
               const proposal = createTrackProposal(effect.track, effect.options, {
                 projection: activeGeometry.projection,
                 roads: activeTerrainFeatures.roads,
+                drivingSide: activeTerrainFeatures.drivingSide,
                 ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
               });
               send({

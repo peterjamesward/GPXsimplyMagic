@@ -4,6 +4,7 @@ import { getElementPolygons, type GeographicPoint, type RawPolygonElement } from
 
 export type LandUseCategory = "water" | "farmland" | "woodland" | "grassland" | "residential" | "industrial" | "bare";
 export type MapColor = readonly [number, number, number];
+export type RoadDrivingSide = "left" | "right";
 export type MapPoint = Readonly<{ x: number; z: number }>;
 export type OpenStreetMapArea = Readonly<{
   category: LandUseCategory;
@@ -29,6 +30,7 @@ export type OpenStreetMapFeatures = Readonly<{
   areas: readonly OpenStreetMapArea[];
   buildings: readonly OpenStreetMapBuilding[];
   roads: readonly OpenStreetMapRoad[];
+  drivingSide: RoadDrivingSide | null;
 }>;
 export type GeographicBounds = Readonly<{ south: number; west: number; north: number; east: number }>;
 
@@ -41,6 +43,13 @@ type LandUseStyle = Readonly<{ color: MapColor; priority: number }>;
 const overpassEndpoint = "https://overpass.nextgis.com/my-IllGcn5yk6k3nwxLVeFWw1CRGLt6SD54/api/interpreter";
 const maximumLatitude = 85.05112878;
 const requestTimeoutMilliseconds = 20_000;
+const leftDrivingCountryCodes = new Set([
+  "AG", "AI", "AU", "BB", "BD", "BM", "BN", "BS", "BT", "BW", "BZ", "CC", "CK", "CX", "CY", "DM", "FJ", "FK",
+  "GD", "GG", "GI", "GY", "HK", "ID", "IE", "IM", "IN", "IO", "JM", "JE", "JP", "KE", "KI", "KN", "KY", "LC",
+  "LK", "LS", "MO", "MS", "MT", "MU", "MV", "MW", "MY", "MZ", "NA", "NF", "NP", "NR", "NU", "NZ", "PG",
+  "PK", "PN", "SB", "SC", "SG", "SH", "SR", "SZ", "TC", "TH", "TL", "TO", "TT", "TV", "TZ", "UG",
+  "VC", "VG", "WS", "ZA", "ZM", "ZW", "GB",
+]);
 const defaultWallColor: MapColor = Object.freeze([0.68, 0.59, 0.44]);
 const defaultRoofColor: MapColor = Object.freeze([0.38, 0.18, 0.12]);
 
@@ -73,6 +82,7 @@ export const emptyOpenStreetMapFeatures: OpenStreetMapFeatures = Object.freeze({
   areas: Object.freeze([]),
   buildings: Object.freeze([]),
   roads: Object.freeze([]),
+  drivingSide: null,
 });
 
 const normalizeLongitude = (longitude: number): number => ((longitude + 180) % 360 + 360) % 360 - 180;
@@ -107,9 +117,12 @@ export const getOpenStreetMapBounds = (geometry: TrackMeshData): readonly Geogra
 const formatBounds = ({ south, west, north, east }: GeographicBounds): string =>
   `${south.toFixed(6)},${west.toFixed(6)},${north.toFixed(6)},${east.toFixed(6)}`;
 
-export const createOpenStreetMapQuery = (bounds: GeographicBounds): string => {
+export const createOpenStreetMapQuery = (bounds: GeographicBounds, countryCenter?: GeographicPoint): string => {
   const box = formatBounds(bounds);
-  return `[out:json][timeout:20][maxsize:100000000];(way["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});relation["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});way["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});relation["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});way["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});relation["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});way["waterway"="riverbank"](${box});relation["waterway"="riverbank"](${box});way["building"]["building"!="no"](${box});relation["building"]["building"!="no"](${box});way["building:part"](${box});relation["building:part"](${box});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|track|road|cycleway|path|footway|pedestrian|bridleway)$"](${box}););out geom;`;
+  const center = countryCenter ?? Object.freeze({ lat: (bounds.south + bounds.north) / 2, lon: (bounds.west + bounds.east) / 2 });
+  const countryQuery = `is_in(${center.lat.toFixed(6)},${normalizeLongitude(center.lon).toFixed(6)});area._["admin_level"="2"];rel(pivot);out tags;`;
+  const featuresQuery = `(way["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});relation["landuse"~"^(residential|farmland|farmyard|orchard|vineyard|forest|grass|meadow|industrial|commercial|retail|construction|quarry|cemetery|recreation_ground|allotments|greenhouse_horticulture|reservoir)$"](${box});way["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});relation["natural"~"^(water|wood|grassland|scrub|heath|wetland|bare_rock|sand)$"](${box});way["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});relation["leisure"~"^(park|garden|golf_course|recreation_ground)$"](${box});way["waterway"="riverbank"](${box});relation["waterway"="riverbank"](${box});way["building"]["building"!="no"](${box});relation["building"]["building"!="no"](${box});way["building:part"](${box});relation["building:part"](${box});way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|track|road|cycleway|path|footway|pedestrian|bridleway)$"](${box}););out geom;`;
+  return `[out:json][timeout:20][maxsize:100000000];${countryQuery}${featuresQuery}`;
 };
 
 const toScenePoint = (point: GeographicPoint, geometry: TrackMeshData): MapPoint => {
@@ -233,6 +246,11 @@ const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData)
   const buildings: OpenStreetMapBuilding[] = [];
   const roads: OpenStreetMapRoad[] = [];
   const seenElements = new Set<string>();
+  const countryRelation = elements.find((element) =>
+    element.type === "relation" &&
+    element.tags?.boundary === "administrative" &&
+    element.tags.admin_level === "2",
+  );
 
   elements.forEach((element) => {
     if (element.type !== "way" && element.type !== "relation") {
@@ -277,7 +295,21 @@ const parseElements = (elements: readonly RawElement[], geometry: TrackMeshData)
     }
   });
 
-  return Object.freeze({ areas: Object.freeze(areas), buildings: Object.freeze(buildings), roads: Object.freeze(roads) });
+  const countryCode = countryRelation?.tags?.["ISO3166-1:alpha2"] ?? countryRelation?.tags?.["ISO3166-1"];
+  const taggedDrivingSide = countryRelation?.tags?.driving_side;
+  const normalizedCountryCode = countryCode?.split(";")[0].trim().toUpperCase();
+  const drivingSide = taggedDrivingSide === "left" || taggedDrivingSide === "right"
+    ? taggedDrivingSide
+    : normalizedCountryCode === undefined
+      ? null
+      : leftDrivingCountryCodes.has(normalizedCountryCode) ? "left" : "right";
+
+  return Object.freeze({
+    areas: Object.freeze(areas),
+    buildings: Object.freeze(buildings),
+    roads: Object.freeze(roads),
+    drivingSide,
+  });
 };
 
 export const parseOpenStreetMapFeatures = (value: unknown, geometry: TrackMeshData): OpenStreetMapFeatures => {
@@ -300,7 +332,10 @@ export const loadOpenStreetMapFeatures = async (
       signal?.addEventListener("abort", abortRequest, { once: true });
     }
     const timeout = setTimeout(abortRequest, requestTimeoutMilliseconds);
-    const body = new URLSearchParams({ data: createOpenStreetMapQuery(bounds) });
+    const body = new URLSearchParams({ data: createOpenStreetMapQuery(bounds, {
+      lat: geometry.projection.centerLatitude,
+      lon: geometry.projection.centerLongitude,
+    }) });
     try {
       const response = await fetch(overpassEndpoint, {
         method: "POST",

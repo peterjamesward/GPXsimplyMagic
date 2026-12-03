@@ -184,11 +184,11 @@ describe("track smoothing", () => {
     });
 
     expect(proposed.points.every((point) =>
-      Math.abs((point.latitude - geometry.projection.centerLatitude) * 111_320) <= 3.01,
+      Math.abs(point.latitude * 111_320) <= 3.01,
     )).toBe(true);
   });
 
-  it("snaps nearby points to mapped road centre-lines only when requested", () => {
+  it("fits nearby points to the selected traffic-side lane only when road guidance is requested", () => {
     const track = createTrack(makePoints([[0, 5], [10, 5], [20, 5], [30, 5]]));
     const geometry = createTrackMeshData(track.points);
     const roads = [makeRoad([[0, 0], [30, 0]], geometry.projection)];
@@ -201,7 +201,9 @@ describe("track smoothing", () => {
 
     expect(defaultTrackSmoothingOptions.alignToRoads).toBe(false);
     expect(unchanged.points.every((point) => Math.abs(point.latitude * 111_320) > 1)).toBe(true);
-    expect(snapped.points.every((point) => Math.abs(point.latitude * 111_320) < 0.1)).toBe(true);
+    expect(snapped.points[0].latitude * 111_320).toBeCloseTo(0, 1);
+    expect(snapped.points.slice(1, -1).every((point) => Math.abs(point.latitude * 111_320 + 1.5) < 0.2)).toBe(true);
+    expect(snapped.points.at(-1)!.latitude * 111_320).toBeCloseTo(0, 1);
     expect(directSnap.map((point) => point.elevationMeters)).toEqual(track.points.map((point) => point.elevationMeters));
     expect(alignTrackPointsToRoads(tooFar, roads, geometry.projection)).toBe(tooFar);
     expect(Object.isFrozen(directSnap)).toBe(true);
@@ -256,6 +258,53 @@ describe("track smoothing", () => {
     });
     expect(adjusted.points.every((point) => point.elevationMeters === 55)).toBe(true);
     expect(track.points.map((point) => point.elevationMeters)).toEqual([100, 110, 120]);
+  });
+
+  it("reconciles heights where the route traverses the same mapped road in both directions", () => {
+    const points = [
+      { east: 0, north: 0, elevationMeters: 100 },
+      { east: 10, north: 0, elevationMeters: 100 },
+      { east: 20, north: 0, elevationMeters: 100 },
+      { east: 30, north: 0, elevationMeters: 100 },
+      { east: 30, north: 10, elevationMeters: 150 },
+      { east: 20, north: 10, elevationMeters: 150 },
+      { east: 20, north: 0, elevationMeters: 200 },
+      { east: 10, north: 0, elevationMeters: 200 },
+      { east: 0, north: 0, elevationMeters: 200 },
+    ].map(({ east, north, elevationMeters }) => Object.freeze({
+      latitude: north / 111_320,
+      longitude: east / 111_320,
+      elevationMeters,
+    }));
+    const track = createTrack(points);
+    const projection = createTrackMeshData(track.points).projection;
+    const road = makeRoad([[0, 0], [30, 0]], projection);
+    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
+      projection,
+      roads: [road],
+    }).track;
+    const targetX = (10 / 111_320 - projection.centerLongitude) * projection.longitudeScale * 111_320;
+    const targetZ = -projection.centerLatitude * 111_320;
+    const heightAtRoadPosition = (section: readonly TrackPoint[]): number => {
+      const samples = section.flatMap((point) => {
+        const x = (point.longitude - projection.centerLongitude) * projection.longitudeScale * 111_320;
+        const z = (point.latitude - projection.centerLatitude) * 111_320;
+        return Math.abs(z - targetZ) <= 2 ? [{ x, elevation: point.elevationMeters }] : [];
+      }).sort((first, second) => first.x - second.x);
+      const before = samples.filter(({ x }) => x <= targetX).at(-1);
+      const after = samples.find(({ x }) => x >= targetX);
+      if (before === undefined || after === undefined || after.x === before.x) {
+        throw new Error("The smoothed pass does not cover the expected road position.");
+      }
+      const ratio = (targetX - before.x) / (after.x - before.x);
+      return before.elevation + (after.elevation - before.elevation) * ratio;
+    };
+
+    const midpoint = Math.floor(proposal.points.length / 2);
+    const outwardHeight = heightAtRoadPosition(proposal.points.slice(0, midpoint));
+    const returnHeight = heightAtRoadPosition(proposal.points.slice(midpoint));
+
+    expect(outwardHeight).toBeCloseTo(returnHeight, 1);
   });
 
   it("approximates route altitude with a quadratic B-spline over distance", () => {

@@ -36,9 +36,13 @@ const box = (distance: number, northOffsetMeters = 0): readonly { lat: number; l
 describe("OpenStreetMap route features", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("queries land-use classes and full building geometries in the requested area", () => {
-    const query = createOpenStreetMapQuery({ south: 1, west: 2, north: 3, east: 4 });
+    const query = createOpenStreetMapQuery(
+      { south: 1, west: 2, north: 3, east: 4 },
+      { lat: 53.95, lon: 181 },
+    );
 
     expect(query).toContain("[timeout:20]");
+    expect(query).toContain('is_in(53.950000,-179.000000);area._["admin_level"="2"];rel(pivot);out tags;');
     expect(query).toContain('way["natural"~');
     expect(query).toContain('way["building"]');
     expect(query).toContain('way["highway"~');
@@ -65,7 +69,15 @@ describe("OpenStreetMap route features", () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
       controller.abort();
       return new Response(JSON.stringify({
-        elements: [{ type: "way", id: 8, tags: { landuse: "farmland" }, geometry: box(40) }],
+        elements: [
+          { type: "relation", id: 62149, tags: {
+            boundary: "administrative",
+            admin_level: "2",
+            "ISO3166-1:alpha2": "GB",
+            driving_side: "left",
+          } },
+          { type: "way", id: 8, tags: { landuse: "farmland" }, geometry: box(40) },
+        ],
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -83,12 +95,15 @@ describe("OpenStreetMap route features", () => {
     expect(options.signal).toBeInstanceOf(AbortSignal);
     expect((options.signal as AbortSignal).aborted).toBe(true);
     expect(body.get("data")).toContain('"landuse"');
+    expect(body.get("data")).toContain('is_in(0.000000,0.000000)');
+    expect(features.drivingSide).toBe("left");
     expect(features.areas[0].category).toBe("farmland");
   });
 
   it("parses land-use polygons and individual building shapes, height, and colors", () => {
     const features = parseOpenStreetMapFeatures({
       elements: [
+        { type: "relation", id: 62149, tags: { boundary: "administrative", admin_level: "2", "ISO3166-1:alpha2": "GB" } },
         { type: "way", id: 1, tags: { landuse: "farmland" }, geometry: box(100) },
         {
           type: "way",
@@ -117,7 +132,27 @@ describe("OpenStreetMap route features", () => {
     expect(features.roads[0].highway).toBe("residential");
     expect(features.roads[0].surface).toBe("asphalt");
     expect(features.roads[0].points).toHaveLength(2);
+    expect(features.drivingSide).toBe("left");
     expect(Object.isFrozen(features)).toBe(true);
+  });
+
+  it("uses known country traffic conventions when the country boundary has no driving-side tag", () => {
+    const parseCountry = (countryCode: string, drivingSide?: string) => parseOpenStreetMapFeatures({
+      elements: [{
+        type: "relation",
+        id: 1,
+        tags: {
+          boundary: "administrative",
+          admin_level: "2",
+          "ISO3166-1:alpha2": countryCode,
+          ...(drivingSide === undefined ? {} : { driving_side: drivingSide }),
+        },
+      }],
+    }, geometry);
+
+    expect(parseCountry("GB").drivingSide).toBe("left");
+    expect(parseCountry("US").drivingSide).toBe("right");
+    expect(parseCountry("GB", "right").drivingSide).toBe("right");
   });
 
   it("does not treat a building footprint as a land-use area", () => {

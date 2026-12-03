@@ -19,6 +19,17 @@ import {
 type ProfileHover = Readonly<{ point: TrackRoutePoint; position: TrackProfileScreenPoint }>;
 type PointerPosition = Readonly<{ x: number; y: number }>;
 
+const clampProfileRange = (
+  minimum: number,
+  maximum: number,
+  boundsMinimum: number,
+  boundsMaximum: number,
+): readonly [number, number] => {
+  const span = Math.min(maximum - minimum, boundsMaximum - boundsMinimum);
+  const clampedMinimum = Math.max(boundsMinimum, Math.min(minimum, boundsMaximum - span));
+  return [clampedMinimum, clampedMinimum + span];
+};
+
 export const createTrackProfileView = (
   canvas: HTMLCanvasElement,
   onHover: (hover: ProfileHover | null) => void,
@@ -412,17 +423,45 @@ export const createTrackProfileView = (
     setRouteComparison: (points: readonly TrackRoutePoint[] | null, color = "#ffd166"): void => {
       comparisonPoints = points;
       comparisonColor = color;
-      if (viewState !== null && points !== null && points.length > 0) {
-        const elevations = points.map(({ altitudeMeters }) => altitudeMeters);
-        const minimum = Math.min(viewState.minAltitudeLimitMeters, ...elevations);
-        const maximum = Math.max(viewState.maxAltitudeLimitMeters, ...elevations);
-        const padding = Math.max((maximum - minimum) * 0.06, 2);
+      if (viewState !== null && routePoints.length > 0) {
+        const previousState = viewState;
+        const wasShowingFullAltitudeRange =
+          Math.abs(previousState.minAltitudeMeters - previousState.minAltitudeLimitMeters) < 0.1 &&
+          Math.abs(previousState.maxAltitudeMeters - previousState.maxAltitudeLimitMeters) < 0.1;
+        const routeState = createTrackProfileViewState(routePoints);
+        let minimum = Number.POSITIVE_INFINITY;
+        let maximum = Number.NEGATIVE_INFINITY;
+        for (const point of routePoints) {
+          minimum = Math.min(minimum, point.altitudeMeters);
+          maximum = Math.max(maximum, point.altitudeMeters);
+        }
+        for (const point of points ?? []) {
+          minimum = Math.min(minimum, point.altitudeMeters);
+          maximum = Math.max(maximum, point.altitudeMeters);
+        }
+        const padding = points === null || points.length === 0
+          ? 0
+          : Math.max((maximum - minimum) * 0.06, 2);
+        const minAltitudeLimitMeters = points === null || points.length === 0
+          ? routeState.minAltitudeLimitMeters
+          : minimum - padding;
+        const maxAltitudeLimitMeters = points === null || points.length === 0
+          ? routeState.maxAltitudeLimitMeters
+          : maximum + padding;
+        const [minAltitudeMeters, maxAltitudeMeters] = wasShowingFullAltitudeRange
+          ? [minAltitudeLimitMeters, maxAltitudeLimitMeters]
+          : clampProfileRange(
+              previousState.minAltitudeMeters,
+              previousState.maxAltitudeMeters,
+              minAltitudeLimitMeters,
+              maxAltitudeLimitMeters,
+            );
         viewState = Object.freeze({
-          ...viewState,
-          minAltitudeMeters: Math.min(viewState.minAltitudeMeters, minimum - padding),
-          maxAltitudeMeters: Math.max(viewState.maxAltitudeMeters, maximum + padding),
-          minAltitudeLimitMeters: minimum - padding,
-          maxAltitudeLimitMeters: maximum + padding,
+          ...previousState,
+          minAltitudeMeters,
+          maxAltitudeMeters,
+          minAltitudeLimitMeters,
+          maxAltitudeLimitMeters,
         });
       }
       draw();
