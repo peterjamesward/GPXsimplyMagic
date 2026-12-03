@@ -1,4 +1,10 @@
 import type { TrackProjection } from "./trackGeometry";
+import {
+  earthCircumferenceMeters,
+  getGeographicOffsetMeters,
+  getGeographicPointFromOffset,
+  getShortestLongitudeDeltaDegrees,
+} from "./geography";
 
 type Point3 = Readonly<{ x: number; y: number; z: number }>;
 
@@ -32,8 +38,6 @@ export const getCameraSyncViewport = (
   mapViewport: ViewportSize,
 ): ViewportSize => activeView === "map" ? mapViewport : routeViewport;
 
-const metersPerDegree = 111_320;
-const earthCircumferenceMeters = 40_075_016.68557849;
 const mercatorTileSize = 512;
 const maximumMercatorLatitude = 85.05112878;
 const maximumMapZoom = 22;
@@ -58,8 +62,6 @@ export const getWrappedAngleDifference = (left: number, right: number): number =
 
 const getMapLatitude = (latitude: number): number => clamp(latitude, -maximumMercatorLatitude, maximumMercatorLatitude);
 
-const getLongitudeNear = (longitude: number, referenceLongitude: number): number =>
-  longitude + 360 * Math.round((referenceLongitude - longitude) / 360);
 
 export const getRouteCameraMetersPerPixel = (
   camera: RouteCameraState,
@@ -135,11 +137,15 @@ export const getMapCameraView = (
     return null;
   }
 
-  const latitude = getMapLatitude(
-    projection.centerLatitude + camera.target.z / (projection.sceneUnitsPerMeter * metersPerDegree),
+  const center = getGeographicPointFromOffset(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    {
+      east: -camera.target.x / projection.sceneUnitsPerMeter,
+      north: camera.target.z / projection.sceneUnitsPerMeter,
+    },
   );
-  const longitude = projection.centerLongitude +
-    camera.target.x / (projection.sceneUnitsPerMeter * projection.longitudeScale * metersPerDegree);
+  const latitude = getMapLatitude(center.latitude);
+  const longitude = center.longitude;
   const metersPerPixel =
     (2 * camera.radius * Math.tan(camera.fov / 2)) / (viewport.height * projection.sceneUnitsPerMeter);
   const zoom = Math.log2(
@@ -176,7 +182,8 @@ export const getRouteCameraState = (
   }
 
   const latitude = getMapLatitude(mapView.center[1]);
-  const longitude = getLongitudeNear(mapView.center[0], projection.centerLongitude);
+  const longitudeDelta = getShortestLongitudeDeltaDegrees(projection.centerLongitude, mapView.center[0]);
+  const longitude = projection.centerLongitude + longitudeDelta;
   const metersPerPixel =
     (Math.cos((latitude * Math.PI) / 180) * earthCircumferenceMeters) /
     (mercatorTileSize * 2 ** clamp(mapView.zoom, minimumMapZoom, maximumMapZoom));
@@ -188,12 +195,15 @@ export const getRouteCameraState = (
     return null;
   }
 
+  const centerOffset = getGeographicOffsetMeters(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { latitude, longitude },
+  );
   return Object.freeze({
     target: Object.freeze({
-      x: (longitude - projection.centerLongitude) *
-        projection.longitudeScale * metersPerDegree * projection.sceneUnitsPerMeter,
+      x: -centerOffset.east * projection.sceneUnitsPerMeter,
       y: targetY,
-      z: (latitude - projection.centerLatitude) * metersPerDegree * projection.sceneUnitsPerMeter,
+      z: centerOffset.north * projection.sceneUnitsPerMeter,
     }),
     alpha: (-mapView.bearing * Math.PI) / 180 - Math.PI / 2,
     beta,

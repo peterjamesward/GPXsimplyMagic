@@ -294,7 +294,9 @@ describe("track smoothing", () => {
       const samples = section.flatMap((point) => {
         const x = (point.longitude - projection.centerLongitude) * projection.longitudeScale * 111_320;
         const z = (point.latitude - projection.centerLatitude) * 111_320;
-        return Math.abs(z - targetZ) <= 2 ? [{ x, elevation: point.elevationMeters }] : [];
+        return Math.abs(z - targetZ) <= 2 && point.elevationMeters !== null
+          ? [{ x, elevation: point.elevationMeters }]
+          : [];
       }).sort((first, second) => first.x - second.x);
       const before = samples.filter(({ x }) => x <= targetX).at(-1);
       const after = samples.find(({ x }) => x >= targetX);
@@ -360,9 +362,9 @@ describe("track smoothing", () => {
     expect((startTangent.x * finishTangent.x + startTangent.z * finishTangent.z) /
       (Math.hypot(startTangent.x, startTangent.z) * Math.hypot(finishTangent.x, finishTangent.z)))
       .toBeGreaterThan(0.999);
-    const startGradient = (smoothed.points[1].elevationMeters - start.elevationMeters) /
+    const startGradient = (smoothed.points[1].elevationMeters! - start.elevationMeters!) /
       getTrackSegmentDistanceMeters(start, smoothed.points[1]);
-    const finishGradient = (finish.elevationMeters - smoothed.points.at(-2)!.elevationMeters) /
+    const finishGradient = (finish.elevationMeters! - smoothed.points.at(-2)!.elevationMeters!) /
       getTrackSegmentDistanceMeters(smoothed.points.at(-2)!, finish);
     expect(Math.abs(startGradient - finishGradient)).toBeLessThan(0.02);
     expect(smoothed.points).not.toBe(track.points);

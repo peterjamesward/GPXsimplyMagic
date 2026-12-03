@@ -44,6 +44,7 @@ import {
   type GroundTextureProfile,
   type SurfaceTextureName,
 } from "./surfaceTextures";
+import { createRenderScheduler } from "./renderScheduler";
 
 type TerrainChunkRecord = Readonly<{
   group: THREE.Group;
@@ -647,7 +648,6 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
   let dataRevision = 0;
   let isActive = false;
   let playbackPaused = true;
-  let animationFrame: number | null = null;
   let chunkBuildPending = false;
   let cancelChunkBuild: (() => void) | null = null;
   let disposed = false;
@@ -663,7 +663,21 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     camera.aspect = bounds.width / bounds.height;
     camera.updateProjectionMatrix();
   };
-  const resizeObserver = new ResizeObserver(resize);
+  const scheduler = createRenderScheduler(
+    (callback) => window.requestAnimationFrame(callback),
+    (handle) => window.cancelAnimationFrame(handle),
+    () => {
+      if (disposed) return;
+      resize();
+      renderer.render(scene, camera);
+    },
+  );
+  const requestRender = scheduler.request;
+  scheduler.setActive(false);
+  const resizeObserver = new ResizeObserver(() => {
+    resize();
+    requestRender();
+  });
   resizeObserver.observe(canvas.parentElement ?? canvas);
 
   const removeChunk = (key: string): void => {
@@ -731,6 +745,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     dataRevision += 1;
     lastTerrainPlan = "";
     syncChunks();
+    requestRender();
   }).catch((error: unknown) => {
     console.warn("Unable to load stylized vegetation; using procedural scenery instead.", error);
   });
@@ -764,6 +779,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
         group,
         revision: pending.revision,
       }));
+      requestRender();
       return;
     }
   };
@@ -796,18 +812,9 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     }
   };
 
-  const draw = (): void => {
-    animationFrame = null;
-    if (!isActive || disposed) return;
-    renderer.render(scene, camera);
-    animationFrame = window.requestAnimationFrame(draw);
-  };
-
   const start = (): void => {
-    if (animationFrame === null && !disposed) {
-      resize();
-      animationFrame = window.requestAnimationFrame(draw);
-    }
+    resize();
+    requestRender();
   };
 
   const setPose = (pose: RideCameraPose): void => {
@@ -837,6 +844,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
       sun.shadow.needsUpdate = true;
     }
     syncChunks();
+    requestRender();
   };
 
   const setRoute = (geometry: TrackMeshData): void => {
@@ -873,6 +881,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     routeGroup.add(roadMarkingMesh);
     scene.add(routeGroup);
     if (currentPose !== null) setPose(currentPose);
+    else requestRender();
   };
 
   return Object.freeze({
@@ -884,14 +893,18 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
       dataRevision += 1;
       lastTerrainPlan = "";
       syncChunks();
+      requestRender();
     },
     setCameraPose: setPose,
     setPlaybackPaused: (paused: boolean): void => {
       playbackPaused = paused;
+      scheduler.setContinuous(!paused);
       renderer.shadowMap.enabled = paused;
       if (paused && currentPose !== null) {
         setPose(currentPose);
       }
+      if (!paused) start();
+      else requestRender();
       if (chunkBuildPending) {
         cancelChunkBuild?.();
         cancelChunkBuild = null;
@@ -902,14 +915,12 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     setActive: (active: boolean): void => {
       isActive = active;
       if (active) {
+        scheduler.setActive(true);
         start();
         syncChunks();
         scheduleChunkBuild();
       } else {
-        if (animationFrame !== null) {
-          window.cancelAnimationFrame(animationFrame);
-          animationFrame = null;
-        }
+        scheduler.setActive(false);
         cancelChunkBuild?.();
         cancelChunkBuild = null;
         chunkBuildPending = false;
@@ -918,7 +929,7 @@ export const createRideRenderer = (canvas: HTMLCanvasElement): RideSceneRenderer
     dispose: (): void => {
       disposed = true;
       isActive = false;
-      if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+      scheduler.dispose();
       cancelChunkBuild?.();
       cancelChunkBuild = null;
       chunkBuildPending = false;

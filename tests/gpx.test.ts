@@ -32,12 +32,12 @@ describe("parseGpx", () => {
     expect(track.points).toHaveLength(2);
   });
 
-  it("defaults missing elevations to zero", () => {
+  it("preserves missing elevations as unknown", () => {
     const track = parseGpx(`<gpx><trk><trkseg>
       <trkpt lat="1" lon="2"/><trkpt lat="1.01" lon="2.01"/>
     </trkseg></trk></gpx>`);
 
-    expect(track.points.map((point) => point.elevationMeters)).toEqual([0, 0]);
+    expect(track.points.map((point) => point.elevationMeters)).toEqual([null, null]);
   });
 
   it.each([
@@ -72,5 +72,16 @@ describe("getTrackSummary", () => {
     </trkseg></trk></gpx>`);
 
     expect(getTrackSummary(track.points).distanceKm).toBeCloseTo(222.39, 1);
+  });
+
+  it("counts elevation gain only across adjacent points with known elevations", () => {
+    const track = parseGpx(`<gpx><trk><trkseg>
+      <trkpt lat="0" lon="0"><ele>100</ele></trkpt>
+      <trkpt lat="0" lon="0.01"/>
+      <trkpt lat="0" lon="0.02"><ele>150</ele></trkpt>
+      <trkpt lat="0" lon="0.03"><ele>120</ele></trkpt>
+    </trkseg></trk></gpx>`);
+
+    expect(getTrackSummary(track.points).elevationGainMeters).toBe(0);
   });
 });

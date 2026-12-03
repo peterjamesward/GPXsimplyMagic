@@ -1,5 +1,6 @@
 import type { TrackMeshPart, TrackBounds, TrackMeshData } from "./trackGeometry";
 import { createRouteConstraintIndex, type RouteConstraintIndex } from "./routeConstraints";
+import { getGeographicPointFromOffset } from "./geography";
 
 export type TerrainElevationSampler = (latitude: number, longitude: number) => number | null;
 export type TerrainColorSampler = (x: number, z: number) => readonly [number, number, number];
@@ -26,12 +27,10 @@ const normalize = (point: Point3): Point3 => {
 
 const toGeographicPoint = (x: number, z: number, geometry: TrackMeshData): Readonly<{ latitude: number; longitude: number }> => {
   const { projection } = geometry;
-  const scale = projection.sceneUnitsPerMeter;
-  const longitudeScale = Math.sign(projection.longitudeScale || -1) * Math.max(Math.abs(projection.longitudeScale), 0.00001);
-  return {
-    latitude: projection.centerLatitude + (z / scale / 111_320),
-    longitude: projection.centerLongitude + (x / scale / (longitudeScale * 111_320)),
-  };
+  return getGeographicPointFromOffset(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { east: -x / projection.sceneUnitsPerMeter, north: z / projection.sceneUnitsPerMeter },
+  );
 };
 
 export const createTerrainHeightSampler = (

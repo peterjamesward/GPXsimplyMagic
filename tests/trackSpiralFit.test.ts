@@ -98,8 +98,8 @@ const getAverageFitLaneSeparation = (
     return Object.freeze({
       latitude: source[startIndex].latitude + (source[endIndex].latitude - source[startIndex].latitude) * progress,
       longitude: ((longitude + 180) % 360 + 360) % 360 - 180,
-      elevationMeters: source[startIndex].elevationMeters +
-        (source[endIndex].elevationMeters - source[startIndex].elevationMeters) * progress,
+      elevationMeters: source[startIndex].elevationMeters! +
+        (source[endIndex].elevationMeters! - source[startIndex].elevationMeters!) * progress,
     });
   };
   const sampleDistances = endDistance - startDistance <= 2
@@ -154,8 +154,8 @@ const getFittedElevationAtSourceDistance = (fit: TrackSpiralFitResult, distance:
   const progress = segmentLength <= 1e-9
     ? 0
     : (distance - fit.sourceDistancesMeters[startIndex]) / segmentLength;
-  return fit.points[startIndex].elevationMeters +
-    (fit.points[endIndex].elevationMeters - fit.points[startIndex].elevationMeters) * progress;
+  return fit.points[startIndex].elevationMeters! +
+    (fit.points[endIndex].elevationMeters! - fit.points[startIndex].elevationMeters!) * progress;
 };
 
 const getLocalPointAtDistance = (

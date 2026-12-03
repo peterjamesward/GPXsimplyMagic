@@ -18,6 +18,7 @@ describe("createTrackHoverCard", () => {
       distanceMeters: 3_210,
       gradientPercent: 2.5,
       altitudeMeters: 987.4,
+      elevationKnown: true,
     });
     card.setLayout(layout!, { x: 10, y: 15 });
     card.show();
@@ -33,6 +34,19 @@ describe("createTrackHoverCard", () => {
     expect(card.element.style.height).toBe("112px");
     expect(card.element.style.padding).toBe("10px 14px");
     expect(card.element.querySelector("dl")?.getAttribute("style")).toContain("margin-top: 7px");
+
+    card.setPoint({
+      x: 1,
+      y: 2,
+      z: 3,
+      pointNumber: 43,
+      distanceMeters: 3_211,
+      gradientPercent: null,
+      altitudeMeters: 0,
+      elevationKnown: false,
+    });
+    expect(card.element.textContent).toContain("Unavailable");
+    expect(card.element.textContent).not.toContain("0 m");
 
     card.hide();
     expect(card.element.hidden).toBe(true);

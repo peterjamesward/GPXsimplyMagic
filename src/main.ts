@@ -51,6 +51,9 @@ import {
 } from "./riderScene";
 import { createRideFrameLoop } from "./rideFrameLoop";
 import { createRouteMapSync } from "./routeMapSync";
+import { createRouteDataRequestSession, loadWithRetries } from "./routeDataRequests";
+import { createTerrainCoverageRequestController, type TerrainCoverageRequestController } from "./terrainCoverageRequests";
+import { getGeographicPointFromOffset } from "./geography";
 import {
   createAppModel,
   createAppRuntime,
@@ -322,6 +325,7 @@ const initializeViewer = async (): Promise<void> => {
     let activeTrackPointRayIndex = createTrackPointRayIndex([]);
     let syncMapCameraToRoute = (): void => {};
     let updateTerrainForZoom = (): void => {};
+    let terrainCoverageRequests: TerrainCoverageRequestController | null = null;
     let profileView: ReturnType<typeof createTrackProfileView> | null = null;
     let lastTerrainCoverageCheckMs = Number.NEGATIVE_INFINITY;
     let rideRenderer: RideSceneRenderer | null = null;
@@ -387,6 +391,7 @@ const initializeViewer = async (): Promise<void> => {
         if (focusMetersPerPixel !== null) {
           profileView?.focusOnPoint(index, focusMetersPerPixel);
         }
+        routeRenderer.requestRender();
         syncMapCameraToRoute();
       }
     };
@@ -448,6 +453,7 @@ const initializeViewer = async (): Promise<void> => {
     const hoverOverlay = createTrackHoverOverlay(routeRenderer, camera, canvas);
     const profileHoverCard = createTrackHoverCard(viewer);
     attachRouteCameraControls(camera, canvas, routeRenderer.pickRoad, () => {
+      routeRenderer.requestRender();
       syncMapCameraToRoute();
       updateTerrainForZoom();
       hoverOverlay.refresh();
@@ -556,16 +562,10 @@ const initializeViewer = async (): Promise<void> => {
     document.addEventListener("visibilitychange", synchronizeRideFrameLoop);
     synchronizeRideFrameLoop();
 
-    let terrainRequestId = 0;
-    let terrainRequestController: AbortController | null = null;
+    const terrainRequestSession = createRouteDataRequestSession();
     let activeTerrainLoader: ((mapZoom: number, view?: TerrainView) => Promise<TerrainDemData>) | null = null;
     let bestTerrainDem: TerrainDemData | null = null;
     let activeTerrainFeatures: OpenStreetMapFeatures = emptyOpenStreetMapFeatures;
-    const requestedTerrainCoverageKeys = new Set<string>();
-    const terrainCoverageAttempts = new Map<string, number>();
-    let scheduledTerrainCoverageKey: string | null = null;
-    let terrainZoomTimer: number | null = null;
-    let terrainLoadInProgress = false;
     terrainVisibilityToggle.addEventListener("change", () => {
       dispatch({ type: "SetTerrainVisibility", visible: terrainVisibilityToggle.checked });
     });
@@ -574,19 +574,10 @@ const initializeViewer = async (): Promise<void> => {
     });
 
     const renderTrack = (track: Track): void => {
-      terrainRequestController?.abort();
-      if (terrainZoomTimer !== null) {
-        window.clearTimeout(terrainZoomTimer);
-        terrainZoomTimer = null;
-      }
-      scheduledTerrainCoverageKey = null;
-      requestedTerrainCoverageKeys.clear();
-      terrainCoverageAttempts.clear();
-      terrainLoadInProgress = false;
-      terrainRequestId += 1;
-      const requestId = terrainRequestId;
-      const requestController = new AbortController();
-      terrainRequestController = requestController;
+      terrainCoverageRequests?.dispose();
+      terrainCoverageRequests = null;
+      const requestToken = terrainRequestSession.begin();
+      const isRequestCurrent = (): boolean => terrainRequestSession.isCurrent(requestToken);
       let fullRouteDemLoadPending = false;
       let fullRouteDemLoadAttempted = false;
       const baseGeometry = createTrackMeshData(track.points);
@@ -620,11 +611,11 @@ const initializeViewer = async (): Promise<void> => {
         if (model().activeView === "ride") {
           const sceneUnitsPerMeter = trackProjection.sceneUnitsPerMeter;
           const pose = getRideCameraPose(geometry.routePoints, model().playback.distanceMeters, sceneUnitsPerMeter);
-          const latitude = trackProjection.centerLatitude + pose.position.z / (111_320 * sceneUnitsPerMeter);
-          const longitude = trackProjection.centerLongitude + pose.position.x / (
-            111_320 * sceneUnitsPerMeter * trackProjection.longitudeScale
+          const center = getGeographicPointFromOffset(
+            { latitude: trackProjection.centerLatitude, longitude: trackProjection.centerLongitude },
+            { east: -pose.position.x / sceneUnitsPerMeter, north: pose.position.z / sceneUnitsPerMeter },
           );
-          return { center: [longitude, latitude], zoom: 15, width, height, pitch: 0 };
+          return { center: [center.longitude, center.latitude], zoom: 15, width, height, pitch: 0 };
         }
         const view = getMapCameraView(camera, { width, height }, trackProjection);
         return view === null ? null : { center: view.center, zoom: view.zoom, width, height, pitch: view.pitch };
@@ -683,16 +674,19 @@ const initializeViewer = async (): Promise<void> => {
       elevationSource.textContent = "Elevation: loading";
       const refreshSmoothingWhenReady = (): void => {
         const options = model().trackSmoothingOptions;
-        if (roadSmoothingDataReady &&
-          (!options.useDemElevations || demSmoothingDataReady)) {
-          dispatch({ type: "RefreshTrackSmoothing" });
+        if (!roadSmoothingDataReady) return;
+        const needsElevationFallback = track.points.some((point) => point.elevationMeters === null);
+        if ((options.useDemElevations || needsElevationFallback) && !demSmoothingDataReady) {
+          loadFullRouteDem();
+          return;
         }
+        dispatch({ type: "RefreshTrackSmoothing" });
       };
       const setDisplayedTrack = (displayTrack: Track, fitCamera: boolean, comparisonTrack: Track | null = null): void => {
-        geometry = createTrackMeshData(displayTrack.points, baseGeometry.projection);
+        geometry = createTrackMeshData(displayTrack.points, baseGeometry.projection, bestTerrainDem?.elevationAt);
         const comparisonGeometry = comparisonTrack === null
           ? null
-          : createTrackMeshData(comparisonTrack.points, geometry.projection);
+          : createTrackMeshData(comparisonTrack.points, geometry.projection, bestTerrainDem?.elevationAt);
         routeConstraintIndex = createRouteConstraintIndex(geometry.routePoints);
         trackProjection = geometry.projection;
         activeGeometry = geometry;
@@ -727,12 +721,12 @@ const initializeViewer = async (): Promise<void> => {
         }
         syncMapCameraToRoute();
       };
-      activeTerrainLoader = createTerrainDemLoader(geometry, requestController.signal);
+      activeTerrainLoader = createTerrainDemLoader(geometry, requestToken.signal);
       setDisplayedTrack(track, true);
       renderTrackPreview = (previewTrack, activeTrack = model().processedTrack ?? track): void => {
         const shouldShowPreview = previewTrack !== activeTrack;
         const previewGeometry = shouldShowPreview
-          ? createTrackMeshData(previewTrack.points, baseGeometry.projection)
+          ? createTrackMeshData(previewTrack.points, baseGeometry.projection, bestTerrainDem?.elevationAt)
           : null;
         routeRenderer.setRouteOverlay(previewGeometry, "#ffd166");
         mapController?.setRouteComparison(shouldShowPreview ? previewTrack.points : null, "#ffd166");
@@ -759,12 +753,18 @@ const initializeViewer = async (): Promise<void> => {
         fullRouteDemLoadPending = true;
         const loader = activeTerrainLoader;
         void loader(15).then((terrainDem) => {
-          if (requestId !== terrainRequestId) return;
+          if (!isRequestCurrent()) return;
           fullRouteDemLoadPending = false;
           fullRouteDemLoadAttempted = true;
           demSmoothingDataReady = true;
           bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
-          elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(bestTerrainDem)}`;
+          const hasMissingHeights = track.points.some((point) => point.elevationMeters === null);
+          elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(bestTerrainDem)}` +
+            (hasMissingHeights ? "; fills missing GPX heights" : "");
+          const currentModel = model();
+          const displayedTrack = currentModel.processedTrack ?? track;
+          setDisplayedTrack(displayedTrack, false, currentModel.proposedTrackApplied ? track : null);
+          if (currentModel.previewTrack !== null) renderTrackPreview(currentModel.previewTrack, displayedTrack);
           renderLandscape(
             bestTerrainDem,
             activeTerrainFeatures,
@@ -773,7 +773,7 @@ const initializeViewer = async (): Promise<void> => {
           );
           refreshSmoothingWhenReady();
         }).catch(() => {
-          if (requestId !== terrainRequestId) return;
+          if (!isRequestCurrent()) return;
           fullRouteDemLoadPending = false;
           fullRouteDemLoadAttempted = true;
           demSmoothingDataReady = true;
@@ -801,98 +801,68 @@ const initializeViewer = async (): Promise<void> => {
         );
         updateTerrainForZoom();
       };
-      const getTerrainCoverageKey = (coverage: ReturnType<typeof getTerrainTileCoverage>, view: TerrainView): string =>
-        `${coverage.zoom}:${coverage.minX}:${coverage.maxX}:${coverage.minY}:${coverage.maxY}:${JSON.stringify(getLidarPatchBounds(coverage, view))}`;
-
-      updateTerrainForZoom = (): void => {
-        const view = currentTerrainView();
-        if (view === null || activeTerrainLoader === null) {
-          return;
-        }
-
-        const coverage = getTerrainTileCoverage(geometry, view.zoom, view);
-        const coverageKey = getTerrainCoverageKey(coverage, view);
-        if (requestedTerrainCoverageKeys.has(coverageKey)) {
-          return;
-        }
-        if (scheduledTerrainCoverageKey === coverageKey) {
-          return;
-        }
-        if (terrainZoomTimer !== null) {
-          window.clearTimeout(terrainZoomTimer);
-        }
-        scheduledTerrainCoverageKey = coverageKey;
-        terrainZoomTimer = window.setTimeout(() => {
-          terrainZoomTimer = null;
-          scheduledTerrainCoverageKey = null;
-          const currentView = currentTerrainView();
-          const loader = activeTerrainLoader;
-          if (currentView === null || loader === null || requestId !== terrainRequestId) {
-            return;
+      terrainCoverageRequests = createTerrainCoverageRequestController({
+        getView: currentTerrainView,
+        getKey: (view) => {
+          const coverage = getTerrainTileCoverage(geometry, view.zoom, view);
+          return `${coverage.zoom}:${coverage.minX}:${coverage.maxX}:${coverage.minY}:${coverage.maxY}:` +
+            JSON.stringify(getLidarPatchBounds(coverage, view));
+        },
+        isCurrent: isRequestCurrent,
+        load: (view) => {
+          if (activeTerrainLoader === null) throw new Error("Terrain loader is unavailable.");
+          return activeTerrainLoader(view.zoom, view);
+        },
+        onLoaded: (terrainDem) => {
+          bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
+          elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(bestTerrainDem)}`;
+          if (track.points.some((point) => point.elevationMeters === null)) {
+            const currentModel = model();
+            const displayedTrack = currentModel.processedTrack ?? track;
+            setDisplayedTrack(displayedTrack, false, currentModel.proposedTrackApplied ? track : null);
+            if (currentModel.previewTrack !== null) renderTrackPreview(currentModel.previewTrack, displayedTrack);
           }
-
-          const requestedCoverage = getTerrainTileCoverage(geometry, currentView.zoom, currentView);
-          const requestedCoverageKey = getTerrainCoverageKey(requestedCoverage, currentView);
-          if (requestedTerrainCoverageKeys.has(requestedCoverageKey)) {
-            return;
+          renderLandscape(
+            bestTerrainDem,
+            activeTerrainFeatures,
+            getGridSizeAtZoom(currentTerrainView()?.zoom ?? terrainDem.zoom),
+            true,
+          );
+          dispatch({ type: "SetStatus", message: `Terrain updated with elevation tiles at zoom ${terrainDem.zoom}.` });
+        },
+        onError: (_error, attempt) => {
+          if (bestTerrainDem === null) {
+            elevationSource.textContent = track.points.some((point) => point.elevationMeters !== null)
+              ? "Elevation: GPX samples; missing values unavailable"
+              : "Elevation unavailable: GPX has no altitude samples";
           }
-          if (terrainLoadInProgress) {
-            return;
-          }
-          requestedTerrainCoverageKeys.add(requestedCoverageKey);
-          if (requestedTerrainCoverageKeys.size > 256) {
-            const oldestKey = requestedTerrainCoverageKeys.values().next().value;
-            if (oldestKey !== undefined) {
-              requestedTerrainCoverageKeys.delete(oldestKey);
-            }
-          }
-          terrainLoadInProgress = true;
-          const attempt = (terrainCoverageAttempts.get(requestedCoverageKey) ?? 0) + 1;
-          terrainCoverageAttempts.set(requestedCoverageKey, attempt);
-          let loaded = false;
-          void loader(currentView.zoom, currentView).then((terrainDem) => {
-            if (requestId !== terrainRequestId) {
-              return;
-            }
+          const message = attempt < 3
+            ? `Elevation data unavailable; retrying this area (${attempt}/3).`
+            : "Elevation data unavailable after three attempts; showing the best available terrain.";
+          dispatch({ type: "SetStatus", message });
+        },
+        debounceMilliseconds: 180,
+        maximumAttempts: 3,
+        maximumCachedKeys: 256,
+        retryDelayMilliseconds: (attempt) => 1000 * attempt,
+      });
+      updateTerrainForZoom = (): void => terrainCoverageRequests?.request();
 
-            loaded = true;
-            terrainCoverageAttempts.delete(requestedCoverageKey);
-            bestTerrainDem = retainBestTerrainElevation(bestTerrainDem, terrainDem);
-            elevationSource.textContent = `Elevation: ${getTerrainElevationSourceLabel(terrainDem)}`;
-            renderLandscape(
-              bestTerrainDem,
-              activeTerrainFeatures,
-              getGridSizeAtZoom(currentTerrainView()?.zoom ?? terrainDem.zoom),
-              true,
-            );
-            dispatch({ type: "SetStatus", message: `Terrain updated with elevation tiles at zoom ${terrainDem.zoom}.` });
-          }).catch(() => {
-            if (requestId === terrainRequestId) {
-              if (attempt < 3) requestedTerrainCoverageKeys.delete(requestedCoverageKey);
-              if (bestTerrainDem === null) elevationSource.textContent = "Elevation: GPX route only";
-              const retryDelay = 1000 * attempt;
-              const message = attempt < 3
-                ? `Elevation data unavailable; retrying this area (${attempt}/3).`
-                : "Elevation data unavailable after three attempts; showing the best available terrain.";
-              dispatch({ type: "SetStatus", message });
-              if (attempt < 3) {
-                window.setTimeout(() => {
-                  if (requestId === terrainRequestId) updateTerrainForZoom();
-                }, retryDelay);
-              }
-            }
-          }).finally(() => {
-            if (requestId === terrainRequestId) {
-              terrainLoadInProgress = false;
-              if (loaded) updateTerrainForZoom();
-            }
-          });
-        }, 180);
-      };
-
-      const loadMapFeatures = (attempt = 1): void => {
-        void loadOpenStreetMapFeatures(geometry, requestController.signal).then((features) => {
-          if (requestId !== terrainRequestId) return;
+      const loadMapFeatures = (): void => {
+        void loadWithRetries(
+          () => loadOpenStreetMapFeatures(geometry, requestToken.signal),
+          {
+            attempts: 3,
+            delayMilliseconds: (attempt) => attempt * 1000,
+            signal: requestToken.signal,
+            isCurrent: isRequestCurrent,
+            onRetry: (attempt) => dispatch({
+              type: "SetStatus",
+              message: `Map features unavailable; retrying (${attempt}/3).`,
+            }),
+          },
+        ).then((features) => {
+          if (!isRequestCurrent()) return;
           activeTerrainFeatures = features;
           dispatch({ type: "RouteDrivingSideDetected", drivingSide: features.drivingSide });
           roadSmoothingDataReady = true;
@@ -904,14 +874,7 @@ const initializeViewer = async (): Promise<void> => {
           );
           refreshSmoothingWhenReady();
         }).catch(() => {
-          if (requestId !== terrainRequestId || requestController.signal.aborted) return;
-          if (attempt < 3) {
-            dispatch({ type: "SetStatus", message: `Map features unavailable; retrying (${attempt}/3).` });
-            window.setTimeout(() => {
-              if (requestId === terrainRequestId && !requestController.signal.aborted) loadMapFeatures(attempt + 1);
-            }, attempt * 1000);
-            return;
-          }
+          if (!isRequestCurrent()) return;
           dispatch({ type: "RouteDrivingSideDetected", drivingSide: null });
           roadSmoothingDataReady = true;
           dispatch({ type: "SetStatus", message: "Map features remain unavailable; using procedural scenery and unsnapped routes." });
@@ -1000,7 +963,8 @@ const initializeViewer = async (): Promise<void> => {
             ) return;
             try {
               if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
-              if (effect.options.useDemElevations && !demSmoothingDataReady) {
+              if ((effect.options.useDemElevations || effect.track.points.some((point) => point.elevationMeters === null)) &&
+                !demSmoothingDataReady) {
                 loadFullRouteDem();
                 return;
               }

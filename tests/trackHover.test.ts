@@ -62,6 +62,7 @@ describe("findTrackPointNearRay", () => {
       distanceMeters: index * 2,
       gradientPercent: null,
       altitudeMeters: 100 + index * 0.1,
+      elevationKnown: true,
     }));
     const findIndexedPoint = createTrackPointRayIndex(points);
     let seed = 37;

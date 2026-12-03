@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
+    "profile": "node scripts/profileRoutes.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

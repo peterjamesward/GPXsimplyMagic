@@ -1,10 +1,10 @@
 import type { TileCoverage, TerrainView } from "./terrainDem";
+import { getMetersPerDegreeLongitude, metersPerDegreeLatitude } from "./geography";
 
 export type LidarBounds = Readonly<{ west: number; south: number; east: number; north: number }>;
 
 const maximumPatchSideMeters = 2_000;
 const patchCenterSnapMeters = 1_000;
-const metersPerDegree = 111_320;
 
 const tileYToLatitude = (tileY: number, zoom: number): number =>
   (Math.atan(Math.sinh(Math.PI * (1 - 2 * tileY / 2 ** zoom))) * 180) / Math.PI;
@@ -32,14 +32,14 @@ const cropExtentAround = (
 
 export const getLidarPatchBounds = (coverage: TileCoverage, view?: TerrainView): LidarBounds => {
   const coverageBounds = getCoverageBounds(coverage);
-  const latitudeSnap = patchCenterSnapMeters / metersPerDegree;
+  const latitudeSnap = patchCenterSnapMeters / metersPerDegreeLatitude;
   const rawLatitude = view?.center[1] ?? (coverageBounds.south + coverageBounds.north) / 2;
   const snappedLatitude = Math.round(rawLatitude / latitudeSnap) * latitudeSnap;
-  const longitudeMetersPerDegree = metersPerDegree * Math.max(0.01, Math.cos((snappedLatitude * Math.PI) / 180));
+  const longitudeMetersPerDegree = getMetersPerDegreeLongitude(snappedLatitude);
   const longitudeSnap = patchCenterSnapMeters / longitudeMetersPerDegree;
   const rawLongitude = view?.center[0] ?? (coverageBounds.west + coverageBounds.east) / 2;
   const snappedLongitude = Math.round(rawLongitude / longitudeSnap) * longitudeSnap;
-  const latitudeSpan = maximumPatchSideMeters / metersPerDegree;
+  const latitudeSpan = maximumPatchSideMeters / metersPerDegreeLatitude;
   const longitudeSpan = maximumPatchSideMeters / longitudeMetersPerDegree;
   const [west, east] = cropExtentAround(coverageBounds.west, coverageBounds.east, snappedLongitude, longitudeSpan);
   const [south, north] = cropExtentAround(coverageBounds.south, coverageBounds.north, snappedLatitude, latitudeSpan);

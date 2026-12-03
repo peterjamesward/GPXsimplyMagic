@@ -10,6 +10,7 @@ const routePoint = (x: number, y: number, z: number, altitudeMeters = y): TrackR
   pointNumber: 1,
   distanceMeters: 0,
   gradientPercent: null,
+  elevationKnown: true,
 });
 
 const findRouteConstraintsByScan = (

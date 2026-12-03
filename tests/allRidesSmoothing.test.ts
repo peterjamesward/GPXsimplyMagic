@@ -32,17 +32,26 @@ describe("offline route proposals for bundled rides", () => {
       expect(proposed.points.length, fileName).toBeGreaterThanOrEqual(2);
       const startDisplacement = getTrackSegmentDistanceMeters(sourcePoints[0], proposed.points[0]);
       const endDisplacement = getTrackSegmentDistanceMeters(sourcePoints.at(-1)!, proposed.points.at(-1)!);
+      const startElevationMatches = sourcePoints[0].elevationMeters === null
+        ? proposed.points[0].elevationMeters === null
+        : proposed.points[0].elevationMeters !== null &&
+          Math.abs(proposed.points[0].elevationMeters - sourcePoints[0].elevationMeters) < 0.1;
+      const endElevationMatches = sourcePoints.at(-1)!.elevationMeters === null
+        ? proposed.points.at(-1)!.elevationMeters === null
+        : proposed.points.at(-1)!.elevationMeters !== null &&
+          Math.abs(proposed.points.at(-1)!.elevationMeters! - sourcePoints.at(-1)!.elevationMeters!) < 0.1;
       const endpointsRemainInPlace = startDisplacement < 0.01 && endDisplacement < 0.01 &&
-        Math.abs(proposed.points[0].elevationMeters - sourcePoints[0].elevationMeters) < 0.1 &&
-        Math.abs(proposed.points.at(-1)!.elevationMeters - sourcePoints.at(-1)!.elevationMeters) < 0.1;
+        startElevationMatches && endElevationMatches;
       const endpointsCloseSmoothly = getTrackSegmentDistanceMeters(proposed.points[0], proposed.points.at(-1)!) < 0.001 &&
         Math.max(startDisplacement, endDisplacement) <= 10 &&
-        Math.abs(proposed.points[0].elevationMeters - proposed.points.at(-1)!.elevationMeters) < 0.001;
+        (proposed.points[0].elevationMeters === null && proposed.points.at(-1)!.elevationMeters === null ||
+          proposed.points[0].elevationMeters !== null && proposed.points.at(-1)!.elevationMeters !== null &&
+          Math.abs(proposed.points[0].elevationMeters! - proposed.points.at(-1)!.elevationMeters!) < 0.001);
       expect(endpointsRemainInPlace || endpointsCloseSmoothly, fileName).toBe(true);
       expect(proposed.points.every(({ latitude, longitude, elevationMeters }) =>
         Number.isFinite(latitude) && Math.abs(latitude) <= 90 &&
         Number.isFinite(longitude) && Math.abs(longitude) <= 180 &&
-        Number.isFinite(elevationMeters),
+        (elevationMeters === null || Number.isFinite(elevationMeters)),
       ), fileName).toBe(true);
       for (let index = 1; index < proposed.points.length; index += 1) {
         expect(getTrackSegmentDistanceMeters(proposed.points[index - 1], proposed.points[index]), fileName)

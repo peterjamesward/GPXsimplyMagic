@@ -1,4 +1,6 @@
 import { getTrackSegmentDistanceMeters, type TrackPoint } from "./gpx";
+import { getShortestLongitudeDeltaDegrees, getMetersPerDegreeLongitude, metersPerDegreeLatitude } from "./geography";
+import { resolveMissingTrackElevations } from "./trackElevations";
 
 export const roadTextureWorldSizeMeters = 16;
 
@@ -31,6 +33,7 @@ export type TrackRoutePoint = Point3 & Readonly<{
   distanceMeters: number;
   gradientPercent: number | null;
   altitudeMeters: number;
+  elevationKnown: boolean;
 }>;
 
 export type TrackMeshData = TrackMeshPart & Readonly<{
@@ -53,7 +56,7 @@ export const getContinuousLongitudes = (points: readonly TrackPoint[]): readonly
   }
 
   for (let index = 1; index < points.length; index += 1) {
-    const longitudeDelta = ((points[index].longitude - points[index - 1].longitude + 540) % 360) - 180;
+    const longitudeDelta = getShortestLongitudeDeltaDegrees(points[index - 1].longitude, points[index].longitude);
     longitudes[index] = longitudes[index - 1] + longitudeDelta;
   }
 
@@ -89,19 +92,30 @@ const dot = (left: Point3, right: Point3): number => left.x * right.x + left.y *
 export const createTrackMeshData = (
   points: readonly TrackPoint[],
   projectionAnchor?: TrackProjection,
+  elevationAt?: (latitude: number, longitude: number) => number | null,
 ): TrackMeshData => {
   if (points.length < 2) {
     throw new Error("At least two track points are required to create route geometry.");
   }
 
-  const meanLatitude = points.reduce((total, point) => total + point.latitude, 0) / points.length;
+  const resolvedPoints = resolveMissingTrackElevations(points, elevationAt);
+  const elevationKnown = points.map((point) => {
+    if (point.elevationMeters !== null) return true;
+    const demElevation = elevationAt?.(point.latitude, point.longitude);
+    return demElevation !== null && demElevation !== undefined && Number.isFinite(demElevation);
+  });
+  const geometryPoints = resolvedPoints.map((point) => Object.freeze({
+    ...point,
+    elevationMeters: point.elevationMeters ?? 0,
+  }));
+  const meanLatitude = geometryPoints.reduce((total, point) => total + point.latitude, 0) / geometryPoints.length;
   const unwrappedLongitudes = getContinuousLongitudes(points);
   const meanLongitude = unwrappedLongitudes.reduce((total, longitude) => total + longitude, 0) / points.length;
-  const longitudeScale = -Math.cos((meanLatitude * Math.PI) / 180);
-  const projected = points.map((point, index): Point3 => ({
-    x: (unwrappedLongitudes[index] - meanLongitude) * longitudeScale * 111_320,
+  const longitudeScale = -getMetersPerDegreeLongitude(meanLatitude) / metersPerDegreeLatitude;
+  const projected = geometryPoints.map((point, index): Point3 => ({
+    x: (unwrappedLongitudes[index] - meanLongitude) * longitudeScale * metersPerDegreeLatitude,
     y: point.elevationMeters,
-    z: (point.latitude - meanLatitude) * 111_320,
+    z: (point.latitude - meanLatitude) * metersPerDegreeLatitude,
   }));
   const bounds = projected.reduce(
     (result, point) => ({
@@ -128,24 +142,24 @@ export const createTrackMeshData = (
   const centerX = (minX + maxX) / 2;
   const centerZ = (minZ + maxZ) / 2;
   const projection = projectionAnchor ?? Object.freeze({
-    centerLatitude: meanLatitude + centerZ / 111_320,
-    centerLongitude: meanLongitude + centerX / (longitudeScale * 111_320),
+    centerLatitude: meanLatitude + centerZ / metersPerDegreeLatitude,
+    centerLongitude: meanLongitude + centerX / (longitudeScale * metersPerDegreeLatitude),
     longitudeScale,
     sceneUnitsPerMeter: scale,
   });
-  const route = points.map((point): Point3 => {
-    const longitudeDelta = ((point.longitude - projection.centerLongitude + 540) % 360) - 180;
+  const route = geometryPoints.map((point): Point3 => {
+    const longitudeDelta = getShortestLongitudeDeltaDegrees(projection.centerLongitude, point.longitude);
     return {
-      x: longitudeDelta * projection.longitudeScale * 111_320 * projection.sceneUnitsPerMeter,
+      x: longitudeDelta * projection.longitudeScale * metersPerDegreeLatitude * projection.sceneUnitsPerMeter,
       y: 0.12 + (point.elevationMeters - minElevation) * projection.sceneUnitsPerMeter * 2,
-      z: (point.latitude - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
+      z: (point.latitude - projection.centerLatitude) * metersPerDegreeLatitude * projection.sceneUnitsPerMeter,
     };
   });
   const routePoints: TrackRoutePoint[] = [];
   route.forEach((position, index) => {
-    const previous = points[index - 1];
-    const point = points[index];
-    const next = points[index + 1];
+    const previous = geometryPoints[index - 1];
+    const point = geometryPoints[index];
+    const next = geometryPoints[index + 1];
     const segmentDistanceMeters = previous === undefined ? 0 : getTrackSegmentDistanceMeters(previous, point);
     const nextSegmentDistanceMeters = next === undefined ? 0 : getTrackSegmentDistanceMeters(point, next);
 
@@ -154,10 +168,12 @@ export const createTrackMeshData = (
       pointNumber: index + 1,
       distanceMeters: (routePoints[index - 1]?.distanceMeters ?? 0) + segmentDistanceMeters,
       gradientPercent:
-        next === undefined || nextSegmentDistanceMeters === 0
+        next === undefined || nextSegmentDistanceMeters === 0 ||
+          !elevationKnown[index] || !elevationKnown[index + 1]
           ? null
           : ((next.elevationMeters - point.elevationMeters) / nextSegmentDistanceMeters) * 100,
       altitudeMeters: point.elevationMeters,
+      elevationKnown: elevationKnown[index],
     }));
   });
 

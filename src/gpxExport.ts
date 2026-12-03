@@ -42,7 +42,7 @@ const formatDecimal = (value: number, precision: number): string => {
 export const serializeGpx = (track: Track): string => {
   const points = track.points.map((point) => [
     `      <trkpt lat="${formatDecimal(point.latitude, 8)}" lon="${formatDecimal(point.longitude, 8)}">`,
-    `        <ele>${formatDecimal(point.elevationMeters, 3)}</ele>`,
+    ...(point.elevationMeters === null ? [] : [`        <ele>${formatDecimal(point.elevationMeters, 3)}</ele>`]),
     "      </trkpt>",
   ].join("\n"));
 

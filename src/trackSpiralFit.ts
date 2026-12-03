@@ -1,4 +1,5 @@
 import { getContinuousLongitudes, type TrackProjection } from "./trackGeometry";
+import { metersPerDegreeLatitude, normalizeLongitude } from "./geography";
 import type { TrackPoint } from "./gpx";
 
 export type RoadSpatialMatch = Readonly<{ x: number; z: number; distanceMeters: number }>;
@@ -28,7 +29,6 @@ type RoutePassageMatch = Readonly<{ partnerIndices: readonly number[] }>;
 type RoutePassageCandidate = Readonly<{ partnerIndex: number; progressDirection: -1 | 1; score: number }>;
 type RoutePassageGuidance = Readonly<{ points: readonly LocalPoint[]; hasSharedPassages: boolean }>;
 
-const earthMetersPerDegree = 111_320;
 const maximumFitSampleSpacingMeters = 2;
 export const maximumCurveApproximationErrorMeters = 0.005;
 const curvatureTransitionHalfLengthMeters = 12;
@@ -84,17 +84,17 @@ export const getCurveApproximationSampleSpacingMeters = (
 const toLocalPoints = (points: readonly TrackPoint[], projection: TrackProjection): readonly LocalPoint[] => {
   const longitudes = getContinuousLongitudes(points);
   return Object.freeze(points.map((point, index) => Object.freeze({
-    x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * earthMetersPerDegree,
-    z: (point.latitude - projection.centerLatitude) * earthMetersPerDegree,
-    elevationMeters: point.elevationMeters,
+    x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegreeLatitude,
+    z: (point.latitude - projection.centerLatitude) * metersPerDegreeLatitude,
+    elevationMeters: point.elevationMeters ?? 0,
   })));
 };
 
 const fromLocalPoint = (point: LocalPoint, projection: TrackProjection): TrackPoint => {
-  const longitude = projection.centerLongitude + point.x / (projection.longitudeScale * earthMetersPerDegree);
+  const longitude = projection.centerLongitude + point.x / (projection.longitudeScale * metersPerDegreeLatitude);
   return Object.freeze({
-    latitude: projection.centerLatitude + point.z / earthMetersPerDegree,
-    longitude: ((longitude + 180) % 360 + 360) % 360 - 180,
+    latitude: projection.centerLatitude + point.z / metersPerDegreeLatitude,
+    longitude: normalizeLongitude(longitude),
     elevationMeters: point.elevationMeters,
   });
 };

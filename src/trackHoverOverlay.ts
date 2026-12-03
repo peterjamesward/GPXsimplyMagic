@@ -7,7 +7,7 @@ import { createTrackHoverCard } from "./trackHoverCard";
 import { getTrackHoverLayout, getTrackHoverTolerance } from "./trackHoverLayout";
 
 export const createTrackHoverOverlay = (
-  renderer: Pick<RouteRenderer, "addOverlay" | "getPointerRay">,
+  renderer: Pick<RouteRenderer, "addOverlay" | "getPointerRay" | "requestRender">,
   camera: RouteCamera,
   canvas: HTMLCanvasElement,
 ): Readonly<{
@@ -45,6 +45,7 @@ export const createTrackHoverOverlay = (
     activePoint = null;
     card.hide();
     leader.visible = false;
+    renderer.requestRender();
   };
 
   const setRoute = (geometry: TrackMeshData | null): void => {
@@ -155,6 +156,7 @@ export const createTrackHoverOverlay = (
     card.setLayout(layout, { x: bounds.left - hostBounds.left, y: bounds.top - hostBounds.top });
     card.show();
     leader.visible = true;
+    renderer.requestRender();
   };
 
   const updatePointer = (clientX: number, clientY: number): void => {

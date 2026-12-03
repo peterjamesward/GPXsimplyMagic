@@ -1,13 +1,13 @@
 import type { TileCoverage, TerrainDemData, TerrainView } from "./terrainDem";
 import { readRasterElevation } from "./rasterInterpolation";
+import { getMetersPerDegreeLongitude, metersPerDegreeLatitude } from "./geography";
 
 const wcsEndpoint = "https://environment.data.gov.uk/geoservices/datasets/09ea3b37-df3a-4e8b-ac69-fb0842227b04/wcs";
 const coverageId = "09ea3b37-df3a-4e8b-ac69-fb0842227b04__Lidar_Composite_Elevation_DTM_2m";
 const geographicCrs = "http://www.opengis.net/def/crs/EPSG/0/4326";
 const maximumGridDimension = 256;
-const maximumPatchSideMeters = 2_000;
+const maximumPatchSideMeters = 1_999;
 const patchCenterSnapMeters = 1_000;
-const metersPerDegree = 111_320;
 const lidarCoverageBounds = Object.freeze({ west: -7.104775741839742, south: 49.85060473351981, east: 2.0842821419111135, north: 55.87708724246775 });
 
 export type LidarBounds = Readonly<{ west: number; south: number; east: number; north: number }>;
@@ -52,13 +52,13 @@ const getLidarBounds = (coverage: TileCoverage, view?: TerrainView): LidarBounds
 
   const viewLatitude = view?.center[1] ?? (availableBounds.south + availableBounds.north) / 2;
   const viewLongitude = view?.center[0] ?? (availableBounds.west + availableBounds.east) / 2;
-  const latitudeSnap = patchCenterSnapMeters / metersPerDegree;
+  const latitudeSnap = patchCenterSnapMeters / metersPerDegreeLatitude;
   const snappedLatitude = Math.round(viewLatitude / latitudeSnap) * latitudeSnap;
-  const longitudeSnap = patchCenterSnapMeters / (metersPerDegree * Math.cos((snappedLatitude * Math.PI) / 180));
+  const longitudeMetersPerDegree = getMetersPerDegreeLongitude(snappedLatitude);
+  const longitudeSnap = patchCenterSnapMeters / longitudeMetersPerDegree;
   const snappedLongitude = Math.round(viewLongitude / longitudeSnap) * longitudeSnap;
-  const latitudeSpan = maximumPatchSideMeters / metersPerDegree;
-  const southernLatitude = snappedLatitude - latitudeSpan / 2;
-  const longitudeSpan = maximumPatchSideMeters / (metersPerDegree * Math.cos((southernLatitude * Math.PI) / 180));
+  const latitudeSpan = maximumPatchSideMeters / metersPerDegreeLatitude;
+  const longitudeSpan = maximumPatchSideMeters / longitudeMetersPerDegree;
   const [west, east] = cropExtentAround(availableBounds.west, availableBounds.east, snappedLongitude, longitudeSpan);
   const [south, north] = cropExtentAround(availableBounds.south, availableBounds.north, snappedLatitude, latitudeSpan);
 
@@ -67,8 +67,8 @@ const getLidarBounds = (coverage: TileCoverage, view?: TerrainView): LidarBounds
 
 const getGridSize = (bounds: LidarBounds): Readonly<{ width: number; height: number }> => {
   const centerLatitude = (bounds.south + bounds.north) / 2;
-  const groundWidth = (bounds.east - bounds.west) * metersPerDegree * Math.cos((centerLatitude * Math.PI) / 180);
-  const groundHeight = (bounds.north - bounds.south) * metersPerDegree;
+  const groundWidth = (bounds.east - bounds.west) * getMetersPerDegreeLongitude(centerLatitude);
+  const groundHeight = (bounds.north - bounds.south) * metersPerDegreeLatitude;
   const widthAtSourceResolution = Math.max(2, Math.ceil(groundWidth / 2));
   const heightAtSourceResolution = Math.max(2, Math.ceil(groundHeight / 2));
   const reduction = Math.max(1, widthAtSourceResolution / maximumGridDimension, heightAtSourceResolution / maximumGridDimension);

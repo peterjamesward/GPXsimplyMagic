@@ -1,5 +1,11 @@
 import { getTerrainAreaBounds } from "./terrainGeometry";
 import type { TrackMeshData } from "./trackGeometry";
+import {
+  getGeographicOffsetMeters,
+  getGeographicPointFromOffset,
+  getShortestLongitudeDeltaDegrees,
+  normalizeLongitude,
+} from "./geography";
 import { getElementPolygons, type GeographicPoint, type RawPolygonElement } from "./openStreetMapPolygons";
 
 export type LandUseCategory = "water" | "farmland" | "woodland" | "grassland" | "residential" | "industrial" | "bare";
@@ -85,16 +91,23 @@ export const emptyOpenStreetMapFeatures: OpenStreetMapFeatures = Object.freeze({
   drivingSide: null,
 });
 
-const normalizeLongitude = (longitude: number): number => ((longitude + 180) % 360 + 360) % 360 - 180;
-
 export const getOpenStreetMapBounds = (geometry: TrackMeshData): readonly GeographicBounds[] => {
   const area = getTerrainAreaBounds(geometry);
   const { projection } = geometry;
-  const longitudeScale = Math.sign(projection.longitudeScale || -1) * Math.max(Math.abs(projection.longitudeScale), 0.00001);
-  const south = Math.max(-maximumLatitude, Math.min(maximumLatitude, projection.centerLatitude + area.minZ / (projection.sceneUnitsPerMeter * 111_320)));
-  const north = Math.max(-maximumLatitude, Math.min(maximumLatitude, projection.centerLatitude + area.maxZ / (projection.sceneUnitsPerMeter * 111_320)));
-  const firstLongitude = projection.centerLongitude + area.minX / (projection.sceneUnitsPerMeter * longitudeScale * 111_320);
-  const secondLongitude = projection.centerLongitude + area.maxX / (projection.sceneUnitsPerMeter * longitudeScale * 111_320);
+  const firstCorner = getGeographicPointFromOffset(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { east: -area.minX / projection.sceneUnitsPerMeter, north: area.minZ / projection.sceneUnitsPerMeter },
+  );
+  const secondCorner = getGeographicPointFromOffset(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { east: -area.maxX / projection.sceneUnitsPerMeter, north: area.maxZ / projection.sceneUnitsPerMeter },
+  );
+  const south = Math.max(-maximumLatitude, Math.min(maximumLatitude, firstCorner.latitude));
+  const north = Math.max(-maximumLatitude, Math.min(maximumLatitude, secondCorner.latitude));
+  const firstLongitude = projection.centerLongitude +
+    getShortestLongitudeDeltaDegrees(projection.centerLongitude, firstCorner.longitude);
+  const secondLongitude = projection.centerLongitude +
+    getShortestLongitudeDeltaDegrees(projection.centerLongitude, secondCorner.longitude);
   const west = Math.min(firstLongitude, secondLongitude);
   const east = Math.max(firstLongitude, secondLongitude);
 
@@ -127,10 +140,13 @@ export const createOpenStreetMapQuery = (bounds: GeographicBounds, countryCenter
 
 const toScenePoint = (point: GeographicPoint, geometry: TrackMeshData): MapPoint => {
   const { projection } = geometry;
-  const longitudeDelta = ((point.lon - projection.centerLongitude + 540) % 360) - 180;
+  const offset = getGeographicOffsetMeters(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { latitude: point.lat, longitude: point.lon },
+  );
   return Object.freeze({
-    x: longitudeDelta * projection.longitudeScale * 111_320 * projection.sceneUnitsPerMeter,
-    z: (point.lat - projection.centerLatitude) * 111_320 * projection.sceneUnitsPerMeter,
+    x: -offset.east * projection.sceneUnitsPerMeter,
+    z: offset.north * projection.sceneUnitsPerMeter,
   });
 };
 

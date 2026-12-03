@@ -7,6 +7,7 @@ import type { GradientCurtainMeshData } from "./gradientCurtain";
 import { createStylizedGrassMesh, createStylizedTreeGroup, loadStylizedVegetationAssets, type StylizedVegetationAssets } from "./stylizedVegetation";
 import { roadSurfaceColor } from "./surfaceTextures";
 import { createRouteOverlay, disposeRouteOverlay } from "./routeOverlay";
+import { createRenderScheduler } from "./renderScheduler";
 
 export type RouteRenderer = Readonly<{
   camera: RouteCamera;
@@ -16,9 +17,11 @@ export type RouteRenderer = Readonly<{
   setTerrainVisible: (visible: boolean) => void;
   setRoadSurfaceWhite: (white: boolean) => void;
   setActive: (active: boolean) => void;
+  requestRender: () => void;
   getPointerRay: (clientX: number, clientY: number) => TrackRay | null;
   pickRoad: (ray: TrackRay) => Readonly<{ x: number; y: number; z: number }> | null;
   addOverlay: (object: THREE.Object3D) => void;
+  removeOverlay: (object: THREE.Object3D) => void;
   dispose: () => void;
 }>;
 
@@ -115,8 +118,6 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
   let routeGroup: THREE.Group | null = null;
   let landscapeGroup: THREE.Group | null = null;
   let curtainMesh: THREE.Mesh | null = null;
-  let animationFrame: number | null = null;
-  let active = true;
   let disposed = false;
   let viewportWidth = 0;
   let viewportHeight = 0;
@@ -139,24 +140,22 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
     updateRouteCamera(camera, bounds.width, bounds.height);
   };
 
-  const resizeObserver = new ResizeObserver(resize);
-  resizeObserver.observe(canvas.parentElement ?? canvas);
-
-  const draw = (): void => {
-    animationFrame = null;
-    if (!active || disposed) return;
-    resize();
-    renderer.render(scene, camera.renderCamera);
-    animationFrame = window.requestAnimationFrame(draw);
-  };
-
-  const start = (): void => {
-    if (animationFrame === null && active && !disposed) {
+  const scheduler = createRenderScheduler(
+    (callback) => window.requestAnimationFrame(callback),
+    (handle) => window.cancelAnimationFrame(handle),
+    () => {
+      if (disposed) return;
       resize();
-      animationFrame = window.requestAnimationFrame(draw);
-    }
-  };
-  start();
+      renderer.render(scene, camera.renderCamera);
+    },
+  );
+  const requestRender = scheduler.request;
+  const resizeObserver = new ResizeObserver(() => {
+    resize();
+    requestRender();
+  });
+  resizeObserver.observe(canvas.parentElement ?? canvas);
+  requestRender();
 
   void loadStylizedVegetationAssets().then((assets) => {
     if (disposed) {
@@ -218,6 +217,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       curtainMesh.renderOrder = 2;
       scene.add(curtainMesh);
     }
+    requestRender();
   };
 
   const setRouteOverlay = (geometry: TrackMeshData | null, color: THREE.ColorRepresentation = "#ffd166"): void => {
@@ -230,6 +230,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       routeComparisonOverlay = createRouteOverlay(geometry, color);
       scene.add(routeComparisonOverlay);
     }
+    requestRender();
   };
 
   const setLandscape = (terrain: TerrainMeshData, scenery: TerrainSceneryData): void => {
@@ -263,6 +264,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
     }
     scene.add(landscapeGroup);
     landscapeGroup.visible = terrainVisible;
+    requestRender();
   };
 
   const getPointerRay = (clientX: number, clientY: number): TrackRay | null =>
@@ -288,6 +290,7 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
       terrainVisible = visible;
       if (landscapeGroup !== null) landscapeGroup.visible = visible;
       if (curtainMesh !== null) curtainMesh.visible = !visible;
+      requestRender();
     },
     setRoadSurfaceWhite: (white: boolean): void => {
       roadSurfaceWhite = white;
@@ -299,27 +302,25 @@ export const createRouteRenderer = (canvas: HTMLCanvasElement): RouteRenderer =>
         roadMarkingsMaterial.color.set(white ? roadSurfaceColor : "#ffffff");
         roadMarkingsMaterial.emissive.set(white ? "#17191a" : "#f4f1dc");
       }
+      requestRender();
     },
     setActive: (isActive: boolean): void => {
-      active = isActive;
-      if (active) start();
-      else if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-        animationFrame = null;
-      }
+      scheduler.setActive(isActive);
     },
+    requestRender,
     getPointerRay,
     pickRoad,
     addOverlay: (object: THREE.Object3D): void => {
       scene.add(object);
+      requestRender();
     },
     removeOverlay: (object: THREE.Object3D): void => {
       scene.remove(object);
+      requestRender();
     },
     dispose: (): void => {
       disposed = true;
-      active = false;
-      if (animationFrame !== null) window.cancelAnimationFrame(animationFrame);
+      scheduler.dispose();
       resizeObserver.disconnect();
       if (routeGroup !== null) scene.remove(routeGroup);
       if (routeComparisonOverlay !== null) scene.remove(routeComparisonOverlay);

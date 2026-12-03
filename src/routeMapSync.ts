@@ -8,6 +8,7 @@ import type { RouteCamera } from "./cameraControls";
 import type { TrackPoint } from "./gpx";
 import type { TrackProjection } from "./trackGeometry";
 import { findNearestScreenPointIndex } from "./trackPointFocus";
+import { getShortestLongitudeDeltaDegrees } from "./geography";
 
 type CameraViewport = Readonly<{ width: number; height: number }>;
 type TerrainMap = Readonly<{ map: MapLibreMap }>;
@@ -74,7 +75,7 @@ export const createRouteMapSync = (options: RouteMapSyncOptions): RouteMapSyncCo
     if (mapView === null) return;
 
     const center = map.map.getCenter();
-    const longitudeDelta = ((center.lng - mapView.center[0] + 540) % 360) - 180;
+    const longitudeDelta = getShortestLongitudeDeltaDegrees(mapView.center[0], center.lng);
     const cameraChanged =
       Math.abs(longitudeDelta) > 1e-8 ||
       Math.abs(center.lat - mapView.center[1]) > 1e-8 ||
@@ -105,7 +106,7 @@ export const createRouteMapSync = (options: RouteMapSyncOptions): RouteMapSyncCo
     const longitudes = options.getTrackLongitudes();
     const screenPoints = points.map((point, index) => {
       const continuousLongitude = longitudes[index];
-      const longitude = continuousLongitude + 360 * Math.round((centerLongitude - continuousLongitude) / 360);
+      const longitude = centerLongitude + getShortestLongitudeDeltaDegrees(centerLongitude, continuousLongitude);
       const screenPoint = map.map.project([longitude, point.latitude]);
       return { x: screenPoint.x, y: screenPoint.y };
     });

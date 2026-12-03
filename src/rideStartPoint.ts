@@ -1,8 +1,8 @@
 import { getTrackSegmentDistanceMeters, type TrackPoint } from "./gpx";
+import { earthRadiusMeters, getShortestLongitudeDeltaDegrees } from "./geography";
 
 export type RideStartLocation = Readonly<Pick<TrackPoint, "latitude" | "longitude">>;
 
-const earthRadiusMeters = 6_371_000;
 const degreesToRadians = Math.PI / 180;
 
 export const getTrackDistanceAtLocation = (
@@ -14,7 +14,7 @@ export const getTrackDistanceAtLocation = (
 
   const longitudeScale = Math.cos(location.latitude * degreesToRadians);
   const project = (point: TrackPoint): Readonly<{ x: number; y: number }> => {
-    const longitudeDelta = ((point.longitude - location.longitude + 540) % 360) - 180;
+    const longitudeDelta = getShortestLongitudeDeltaDegrees(location.longitude, point.longitude);
     return {
       x: longitudeDelta * degreesToRadians * earthRadiusMeters * longitudeScale,
       y: (point.latitude - location.latitude) * degreesToRadians * earthRadiusMeters,

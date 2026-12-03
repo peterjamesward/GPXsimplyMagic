@@ -1,11 +1,18 @@
 import { getTrackSegmentDistanceMeters, type Track, type TrackPoint } from "./gpx";
 import { getContinuousLongitudes } from "./trackGeometry";
+import { normalizeLongitude } from "./geography";
 
 type SampledTrack = Readonly<{
   points: readonly TrackPoint[];
   longitudes: readonly number[];
   stations: readonly number[];
 }>;
+
+const interpolateElevation = (start: number | null, end: number | null, progress: number): number | null => {
+  if (start === null) return end;
+  if (end === null) return start;
+  return start + (end - start) * progress;
+};
 
 export type TrackBlendPlan = Readonly<{
   baseline: Track;
@@ -65,12 +72,11 @@ const sampleAtStations = (
       latitude: start.latitude + (end.latitude - start.latitude) * progress,
       longitude: unwrappedLongitude,
       unwrappedLongitude,
-      elevationMeters: start.elevationMeters + (end.elevationMeters - start.elevationMeters) * progress,
+      elevationMeters: interpolateElevation(start.elevationMeters, end.elevationMeters, progress),
     });
   }));
 };
 
-const toLongitude = (longitude: number): number => ((longitude + 180) % 360 + 360) % 360 - 180;
 
 export const createTrackBlendPlan = (baseline: Track, optimized: Track): TrackBlendPlan => {
   const baselineSamples = createSampledTrack(baseline);
@@ -109,8 +115,8 @@ export const interpolateTrackPlan = (plan: TrackBlendPlan, strengthPercent: numb
       (target.unwrappedLongitude + plan.optimizedLongitudeOffset - source.unwrappedLongitude) * strength;
     return Object.freeze({
       latitude: source.latitude + (target.latitude - source.latitude) * strength,
-      longitude: toLongitude(longitude),
-      elevationMeters: source.elevationMeters + (target.elevationMeters - source.elevationMeters) * strength,
+      longitude: normalizeLongitude(longitude),
+      elevationMeters: interpolateElevation(source.elevationMeters, target.elevationMeters, strength),
     });
   });
 

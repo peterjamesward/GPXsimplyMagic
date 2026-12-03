@@ -1,4 +1,5 @@
 import type { TrackMeshData } from "./trackGeometry";
+import { getGeographicPointFromOffset } from "./geography";
 import { getTerrainAreaBounds, type TerrainElevationSampler } from "./terrainGeometry";
 import { readRasterElevation } from "./rasterInterpolation";
 import { getLidarPatchBounds } from "./lidarBounds";
@@ -112,11 +113,10 @@ export const decodeTerrariumElevation = (red: number, green: number, blue: numbe
 
 const toGeographicPoint = (x: number, z: number, geometry: TrackMeshData): Readonly<{ latitude: number; longitude: number }> => {
   const { projection } = geometry;
-  const longitudeScale = Math.sign(projection.longitudeScale || -1) * Math.max(Math.abs(projection.longitudeScale), 0.00001);
-  return {
-    latitude: projection.centerLatitude + z / (projection.sceneUnitsPerMeter * 111_320),
-    longitude: projection.centerLongitude + x / (projection.sceneUnitsPerMeter * longitudeScale * 111_320),
-  };
+  return getGeographicPointFromOffset(
+    { latitude: projection.centerLatitude, longitude: projection.centerLongitude },
+    { east: -x / projection.sceneUnitsPerMeter, north: z / projection.sceneUnitsPerMeter },
+  );
 };
 
 const toWorldPixel = (latitude: number, longitude: number, zoom: number): Readonly<{ x: number; y: number }> => {

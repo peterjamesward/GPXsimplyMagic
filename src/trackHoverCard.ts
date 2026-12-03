@@ -49,7 +49,9 @@ export const createTrackHoverCard = (container: HTMLElement): Readonly<{
       gradient.textContent = point.gradientPercent === null
         ? "—"
         : `${point.gradientPercent > 0 ? "+" : ""}${point.gradientPercent.toFixed(1)}%`;
-      altitude.textContent = `${Math.round(point.altitudeMeters).toLocaleString()} m`;
+      altitude.textContent = point.elevationKnown
+        ? `${Math.round(point.altitudeMeters).toLocaleString()} m`
+        : "Unavailable";
     },
     setLayout: (layout: TrackHoverLayout, offset: Offset): void => {
       element.style.left = `${offset.x + layout.left}px`;

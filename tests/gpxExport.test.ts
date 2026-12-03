@@ -30,4 +30,17 @@ describe("GPX export", () => {
       elevationMeters: 12.346,
     });
   });
+
+  it("omits elevation elements for points whose altitude is unknown", () => {
+    const xml = serializeGpx(Object.freeze({
+      name: "Unknown heights",
+      points: Object.freeze([
+        Object.freeze({ latitude: 1, longitude: 2, elevationMeters: null }),
+        Object.freeze({ latitude: 1.01, longitude: 2.01, elevationMeters: null }),
+      ]),
+    }));
+
+    expect(xml).not.toContain("<ele>");
+    expect(parseGpx(xml).points.map((point) => point.elevationMeters)).toEqual([null, null]);
+  });
 });

@@ -1,7 +1,9 @@
+import { earthRadiusMeters, getShortestLongitudeDeltaDegrees } from "./geography";
+
 export type TrackPoint = Readonly<{
   latitude: number;
   longitude: number;
-  elevationMeters: number;
+  elevationMeters: number | null;
 }>;
 
 export type Track = Readonly<{
@@ -62,9 +64,9 @@ export const parseGpx = (xml: string): Track => {
 
   const points = pointElements.map((element, index): TrackPoint => {
     const elevationText = firstChildText(element, "ele");
-    const elevationMeters = elevationText === undefined ? 0 : Number(elevationText);
+    const elevationMeters = elevationText === undefined ? null : Number(elevationText);
 
-    if (!Number.isFinite(elevationMeters)) {
+    if (elevationMeters !== null && !Number.isFinite(elevationMeters)) {
       throw new Error(`Track point ${index + 1} has an invalid elevation.`);
     }
 
@@ -85,10 +87,8 @@ export const parseGpx = (xml: string): Track => {
 };
 
 export const getTrackSegmentDistanceMeters = (previous: TrackPoint, point: TrackPoint): number => {
-  const earthRadiusMeters = 6_371_000;
   const latitudeDelta = ((point.latitude - previous.latitude) * Math.PI) / 180;
-  const rawLongitudeDelta = ((point.longitude - previous.longitude) * Math.PI) / 180;
-  const longitudeDelta = Math.atan2(Math.sin(rawLongitudeDelta), Math.cos(rawLongitudeDelta));
+  const longitudeDelta = (getShortestLongitudeDeltaDegrees(previous.longitude, point.longitude) * Math.PI) / 180;
   const previousLatitude = (previous.latitude * Math.PI) / 180;
   const latitude = (point.latitude * Math.PI) / 180;
   const haversine =
@@ -106,11 +106,13 @@ export const getTrackSummary = (points: readonly TrackPoint[]): Readonly<{
     (summary, point, index) => {
       const previous = points[index];
       const segmentMeters = getTrackSegmentDistanceMeters(previous, point);
+      const elevationGainMeters = previous.elevationMeters === null || point.elevationMeters === null
+        ? 0
+        : Math.max(0, point.elevationMeters - previous.elevationMeters);
 
       return {
         distanceMeters: summary.distanceMeters + segmentMeters,
-        elevationGainMeters:
-          summary.elevationGainMeters + Math.max(0, point.elevationMeters - previous.elevationMeters),
+        elevationGainMeters: summary.elevationGainMeters + elevationGainMeters,
       };
     },
     { distanceMeters: 0, elevationGainMeters: 0 },
