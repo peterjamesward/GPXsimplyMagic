@@ -27,6 +27,11 @@ type RoadSegment = Readonly<Bounds & {
 type RoadLeaf = Readonly<Bounds & { segments: readonly RoadSegment[] }>;
 type RoadBranch = Readonly<Bounds & { left: RoadNode; right: RoadNode }>;
 type RoadNode = RoadLeaf | RoadBranch;
+export type RoadSpatialMatch = Readonly<{ x: number; z: number; distanceMeters: number }>;
+export type RoadSpatialIndex = (
+  point: Readonly<{ x: number; z: number }>,
+  maximumDistanceMeters?: number,
+) => RoadSpatialMatch | null;
 
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
   removeAnomalies: false,
@@ -319,18 +324,32 @@ const nearestRoadPoint = (
   return nearest;
 };
 
+export const createRoadSpatialIndex = (
+  roads: readonly OpenStreetMapRoad[],
+  projection: TrackProjection,
+): RoadSpatialIndex => {
+  const tree = createRoadTree(roads, projection);
+  return (point, maximumDistanceMeters = Number.POSITIVE_INFINITY) => {
+    if (tree === null || maximumDistanceMeters < 0 || Number.isNaN(maximumDistanceMeters) ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.z)) return null;
+    const nearest = nearestRoadPoint(point, tree, maximumDistanceMeters);
+    return nearest === null
+      ? null
+      : Object.freeze({ ...nearest, distanceMeters: Math.hypot(nearest.x - point.x, nearest.z - point.z) });
+  };
+};
+
 export const alignTrackPointsToRoads = (
   points: readonly TrackPoint[],
   roads: readonly OpenStreetMapRoad[],
   projection: TrackProjection,
 ): readonly TrackPoint[] => {
-  const tree = createRoadTree(roads, projection);
-  if (tree === null) return points;
+  const findRoad = createRoadSpatialIndex(roads, projection);
   const adjusted = points.map((point) => {
     const local = toLocalPoint(point, projection);
-    const roadPoint = nearestRoadPoint(local, tree, roadSnapDistanceMeters);
-    if (roadPoint === null || Math.hypot(roadPoint.x - local.x, roadPoint.z - local.z) <= 1e-6) return point;
-    return fromLocalPoint({ ...local, ...roadPoint }, projection);
+    const roadPoint = findRoad(local, roadSnapDistanceMeters);
+    if (roadPoint === null || roadPoint.distanceMeters <= 1e-6) return point;
+    return fromLocalPoint({ ...local, x: roadPoint.x, z: roadPoint.z }, projection);
   });
   return Object.freeze(adjusted);
 };

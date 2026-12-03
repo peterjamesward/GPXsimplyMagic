@@ -32,12 +32,15 @@ const readCoordinate = (point: Element, attribute: "lat" | "lon", index: number)
   return value;
 };
 
+const normalizeXmlDeclaration = (xml: string): string =>
+  xml.replace(/^\s*<\?xml\b[^?]*\?>/, (declaration) => declaration.replace(/=\s*'([^']*)'/g, '="$1"'));
+
 export const parseGpx = (xml: string): Track => {
   if (xml.trim() === "") {
     throw new Error("The selected file is empty.");
   }
 
-  const document = new DOMParser().parseFromString(xml, "application/xml");
+  const document = new DOMParser().parseFromString(normalizeXmlDeclaration(xml), "application/xml");
   const root = document.documentElement;
 
   if (

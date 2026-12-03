@@ -23,6 +23,15 @@ describe("parseGpx", () => {
     expect(Object.isFrozen(track.points[0])).toBe(true);
   });
 
+  it("accepts single-quoted values in the XML declaration", () => {
+    const track = parseGpx(`<?xml version='1.0' encoding='UTF-8'?>
+      <gpx><trk><trkseg>
+        <trkpt lat="1" lon="2"/><trkpt lat="1.01" lon="2.01"/>
+      </trkseg></trk></gpx>`);
+
+    expect(track.points).toHaveLength(2);
+  });
+
   it("defaults missing elevations to zero", () => {
     const track = parseGpx(`<gpx><trk><trkseg>
       <trkpt lat="1" lon="2"/><trkpt lat="1.01" lon="2.01"/>
