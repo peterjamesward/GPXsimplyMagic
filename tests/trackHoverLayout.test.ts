@@ -9,8 +9,8 @@ describe("getTrackHoverLayout", () => {
     );
 
     expect(layout).not.toBeNull();
-    expect(layout?.width).toBe(360);
-    expect(layout?.height).toBe(136);
+    expect(layout?.width).toBe(300);
+    expect(layout?.height).toBe(112);
     expect(layout?.left).toBeGreaterThanOrEqual(12);
     expect((layout?.left ?? 0) + (layout?.width ?? 0)).toBeLessThanOrEqual(788);
     expect(layout?.top).toBeGreaterThanOrEqual(12);
@@ -23,8 +23,8 @@ describe("getTrackHoverLayout", () => {
       { width: 300, height: 200 },
     );
 
-    expect(layout?.width).toBeLessThan(360);
-    expect(layout?.height).toBeLessThan(180);
+    expect(layout?.width).toBeLessThan(300);
+    expect(layout?.height).toBeLessThan(112);
     expect(layout?.left).toBeGreaterThanOrEqual(12);
     expect((layout?.left ?? 0) + (layout?.width ?? 0)).toBeLessThanOrEqual(288);
   });

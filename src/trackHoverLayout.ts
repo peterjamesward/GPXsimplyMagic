@@ -10,7 +10,7 @@ export type TrackHoverLayout = Readonly<{
   centerY: number;
 }>;
 
-const defaultPanelSize = { width: 360, height: 136 };
+const defaultPanelSize = { width: 300, height: 112 };
 const viewportMargin = 12;
 const anchorGap = 18;
 

@@ -29,6 +29,10 @@ describe("createTrackHoverCard", () => {
     expect(card.element.textContent).toContain("987 m");
     expect(card.element.style.left).toBe(`${10 + layout!.left}px`);
     expect(card.element.style.top).toBe(`${15 + layout!.top}px`);
+    expect(card.element.style.width).toBe("300px");
+    expect(card.element.style.height).toBe("112px");
+    expect(card.element.style.padding).toBe("10px 14px");
+    expect(card.element.querySelector("dl")?.getAttribute("style")).toContain("margin-top: 7px");
 
     card.hide();
     expect(card.element.hidden).toBe(true);

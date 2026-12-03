@@ -225,7 +225,7 @@ button, input { font: inherit; }
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
-  padding: 16px 20px;
+  padding: 10px 14px;
   border: 1px solid #fff;
   border-radius: 6px;
   background: #343a3d;
@@ -238,8 +238,8 @@ button, input { font: inherit; }
 }
 .track-hover-card[hidden] { display: none; }
 .track-hover-card-title { font-weight: 700; }
-.track-hover-details { margin: 0; display: grid; gap: 5px; }
-.track-hover-row { display: grid; grid-template-columns: minmax(74px, 0.7fr) 1fr; gap: 8px; }
+.track-hover-details { margin: 0; display: grid; gap: 3px; }
+.track-hover-row { display: grid; grid-template-columns: minmax(70px, 0.65fr) 1fr; gap: 7px; }
 .track-hover-row dt { color: rgba(255, 255, 255, 0.78); }
 .track-hover-row dd { margin: 0; font-weight: 600; }
 

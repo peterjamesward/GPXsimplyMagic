@@ -3,7 +3,7 @@ import type { TrackHoverLayout } from "./trackHoverLayout";
 
 type Offset = Readonly<{ x: number; y: number }>;
 
-const panelWidth = 360;
+const panelWidth = 300;
 
 export const createTrackHoverCard = (container: HTMLElement): Readonly<{
   element: HTMLDivElement;
@@ -57,11 +57,11 @@ export const createTrackHoverCard = (container: HTMLElement): Readonly<{
       element.style.width = `${layout.width}px`;
       element.style.height = `${layout.height}px`;
       const scale = layout.width / panelWidth;
-      element.style.padding = `${16 * scale}px ${20 * scale}px`;
+      element.style.padding = `${10 * scale}px ${14 * scale}px`;
       element.style.fontSize = `${14 * scale}px`;
       title.style.fontSize = `${15 * scale}px`;
-      details.style.marginTop = `${14 * scale}px`;
-      details.style.gap = `${5 * scale}px`;
+      details.style.marginTop = `${7 * scale}px`;
+      details.style.gap = `${3 * scale}px`;
     },
     show: (): void => {
       element.hidden = false;
