@@ -85,14 +85,16 @@
                 <div id="route-view" class="viewer">
                   <canvas id="route-canvas" aria-label="Interactive 3D cycling route with terrain, trees, and buildings"></canvas>
                   <canvas id="ride-canvas" aria-label="First-person cycling scene with streamed terrain, trees, and mapped buildings" hidden></canvas>
-                  <label id="terrain-control" class="terrain-control">
-                    <input id="show-terrain" type="checkbox" role="switch" aria-label="Show procedural terrain" checked />
-                    <span>Procedural terrain</span>
-                  </label>
-                  <label id="road-surface-control" class="terrain-control road-surface-control">
-                    <input id="white-road-surface" type="checkbox" role="switch" aria-label="Show road surface in white" />
-                    <span>White road surface</span>
-                  </label>
+                  <div id="terrain-control" class="route-display-controls">
+                    <label class="terrain-control">
+                      <input id="show-terrain" type="checkbox" role="switch" aria-label="Show procedural terrain" checked />
+                      <span>Procedural terrain</span>
+                    </label>
+                    <label id="road-surface-control" class="terrain-control">
+                      <input id="white-road-surface" type="checkbox" role="switch" aria-label="Show road surface in white" />
+                      <span>White road surface</span>
+                    </label>
+                  </div>
                   <div id="elevation-source" class="elevation-source" role="status" aria-live="polite">Elevation: load a route</div>
                   <div id="engine-error" class="engine-error" hidden></div>
                   <div class="data-attribution">
