@@ -29,74 +29,92 @@
           <h2 id="track-smoothing-title">Course smoothing</h2>
           <input id="gpx-file" class="visually-hidden" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" />
           <label class="open-button smoothing-open-button" for="gpx-file">Open GPX</label>
-          <nav class="route-pipeline" role="tablist" aria-label="Route processing stages">
-            <button id="pipeline-stage-preparation" type="button" role="tab" data-pipeline-stage="preparation" aria-controls="pipeline-stage-details" aria-selected="false" tabindex="-1" disabled>1 · Input cleanup</button>
-            <button id="pipeline-stage-passages" type="button" role="tab" data-pipeline-stage="passages" aria-controls="pipeline-stage-details" aria-selected="false" tabindex="-1" disabled>2 · Passage guides</button>
-            <button id="pipeline-stage-spirals" type="button" role="tab" data-pipeline-stage="spirals" aria-controls="pipeline-stage-details" aria-selected="false" tabindex="-1" disabled>3 · Euler fit + sampling</button>
-            <button id="pipeline-stage-output" type="button" role="tab" data-pipeline-stage="output" aria-controls="pipeline-stage-details" aria-selected="true" tabindex="0" disabled>4 · Elevation + output</button>
-          </nav>
-          <section id="pipeline-stage-details" class="pipeline-stage-details" role="tabpanel" aria-labelledby="pipeline-stage-output" aria-live="polite">
-            <p id="pipeline-stage-summary">Open a GPX route to inspect its processing stages.</p>
-            <small>Inspection only. Apply always uses the complete output proposal.</small>
-          </section>
-          <div class="smoothing-parameter" data-pipeline-stage-control="preparation">
-            <label class="smoothing-parameter-heading" for="cleanup-removal-percent">
-              <strong>Triangle-area pruning cap</strong><output id="cleanup-removal-percent-value" for="cleanup-removal-percent">5%</output>
-            </label>
-            <input id="cleanup-removal-percent" type="range" min="0" max="20" step="1" value="5" aria-describedby="cleanup-removal-help" />
-            <small id="cleanup-removal-help">Up to this percentage; still limited by the 5 m average-spacing target. Mapped-road reversals are removed separately.</small>
+          <div class="route-pipeline" aria-label="Route processing stages">
+            <details id="pipeline-stage-preparation" class="pipeline-stage" data-pipeline-stage="preparation">
+              <summary>1 · Input cleanup</summary>
+              <div class="pipeline-stage-content">
+                <div class="smoothing-parameter" data-pipeline-stage-control="preparation">
+                  <label class="smoothing-parameter-heading" for="cleanup-removal-percent">
+                    <strong>Triangle-area pruning cap</strong><output id="cleanup-removal-percent-value" for="cleanup-removal-percent">5%</output>
+                  </label>
+                  <input id="cleanup-removal-percent" type="range" min="0" max="20" step="1" value="5" aria-describedby="cleanup-removal-help" />
+                  <small id="cleanup-removal-help">Up to this percentage; still limited by the 5 m average-spacing target. Mapped-road reversals are removed separately.</small>
+                </div>
+                <div class="smoothing-options">
+                  <div id="reversal-summary" class="smoothing-option reversal-summary" data-pipeline-stage-control="preparation" hidden>
+                    <span class="smoothing-option-copy"><strong>Mapped-road reversals</strong><small id="reversal-count">0 locations</small></span>
+                    <span id="reversal-information" class="smoothing-help" tabindex="0" role="img" aria-label="Mapped-road reversals not yet checked">i</span>
+                  </div>
+                </div>
+                <p class="pipeline-stage-summary" data-pipeline-stage-summary="preparation" aria-live="polite">Open a GPX route to inspect input cleanup.</p>
+              </div>
+            </details>
+            <details id="pipeline-stage-passages" class="pipeline-stage" data-pipeline-stage="passages">
+              <summary>2 · Passage guides</summary>
+              <div class="pipeline-stage-content">
+                <fieldset class="lane-alignment-control" data-pipeline-stage-control="passages spirals" aria-describedby="lane-alignment-status">
+                  <legend>Lane alignment</legend>
+                  <div class="lane-alignment-switch">
+                    <label><input type="radio" name="lane-alignment" value="left" data-lane-alignment="left" /><span>Left</span></label>
+                    <label><input type="radio" name="lane-alignment" value="centre" data-lane-alignment="centre" /><span>Centre</span></label>
+                    <label><input type="radio" name="lane-alignment" value="right" data-lane-alignment="right" /><span>Right</span></label>
+                  </div>
+                  <small id="lane-alignment-status">Uses country driving rules when available.</small>
+                </fieldset>
+                <div class="smoothing-parameter" data-pipeline-stage-control="passages">
+                  <label class="smoothing-parameter-heading" for="passage-match-tolerance">
+                    <strong>Passage match tolerance</strong><output id="passage-match-tolerance-value" for="passage-match-tolerance">4 m</output>
+                  </label>
+                  <input id="passage-match-tolerance" type="range" min="1" max="10" step="0.5" value="4" aria-describedby="passage-match-tolerance-help" />
+                  <small id="passage-match-tolerance-help">Maximum horizontal and elevation separation for repeated GPX passages; increase carefully near close roads or different decks.</small>
+                </div>
+                <div class="smoothing-options">
+                  <label class="smoothing-option" data-pipeline-stage-control="passages" for="snap-to-map-roads">
+                    <input id="snap-to-map-roads" type="checkbox" data-smoothing-option="alignToRoads" />
+                    <span class="smoothing-option-copy"><strong>Snap to map roads</strong><small>Move nearby points to mapped road centre-lines</small></span>
+                    <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about snapping to map roads" title="When enabled, retained GPX points within 5 m of the nearest mapped road centre-line are moved onto it before Euler-spiral fitting, which then uses the road as corridor guidance. More distant points are left in place. The mapped-road reversal check above is independent. Map data may be incomplete or inaccurate.">i</span>
+                  </label>
+                </div>
+                <p class="pipeline-stage-summary" data-pipeline-stage-summary="passages" aria-live="polite">Open a GPX route to inspect passage guides.</p>
+              </div>
+            </details>
+            <details id="pipeline-stage-spirals" class="pipeline-stage" data-pipeline-stage="spirals">
+              <summary>3 · Euler fit + sampling</summary>
+              <div class="pipeline-stage-content">
+                <div class="smoothing-parameter" data-pipeline-stage-control="spirals">
+                  <label class="smoothing-parameter-heading" for="spiral-fit-tolerance">
+                    <strong>Euler guide deviation</strong><output id="spiral-fit-tolerance-value" for="spiral-fit-tolerance">0.50 m</output>
+                  </label>
+                  <input id="spiral-fit-tolerance" type="range" min="0.1" max="10" step="0.1" value="0.5" aria-describedby="spiral-fit-tolerance-help" />
+                  <small id="spiral-fit-tolerance-help">Maximum plan-view distance from the fitted path to its guide at fit stations. Curve sampling error is controlled separately.</small>
+                </div>
+                <p class="pipeline-stage-summary" data-pipeline-stage-summary="spirals" aria-live="polite">Open a GPX route to inspect Euler fitting and sampling.</p>
+              </div>
+            </details>
+            <details id="pipeline-stage-output" class="pipeline-stage" data-pipeline-stage="output">
+              <summary>4 · Elevation + output</summary>
+              <div class="pipeline-stage-content">
+                <label class="smoothing-parameter" data-pipeline-stage-control="output" for="route-elevation-source">
+                  <span class="smoothing-parameter-heading"><strong>Route elevation source</strong></span>
+                  <select id="route-elevation-source" aria-describedby="route-elevation-source-help">
+                    <option value="gpx">Source-based (GPX)</option>
+                    <option value="lidar">LiDAR only</option>
+                    <option value="terrarium">Terrarium only</option>
+                  </select>
+                  <small id="route-elevation-source-help">Selected data replaces route heights where available; uncovered points retain GPX values or remain unknown. Terrain always uses the best available source.</small>
+                </label>
+                <button id="download-track" class="download-track" data-pipeline-stage-control="output" type="button" disabled>Download GPX</button>
+                <p class="pipeline-stage-summary" data-pipeline-stage-summary="output" aria-live="polite">Open a GPX route to inspect elevation and output.</p>
+              </div>
+            </details>
           </div>
-          <fieldset class="lane-alignment-control" data-pipeline-stage-control="passages spirals" aria-describedby="lane-alignment-status">
-            <legend>Lane alignment</legend>
-            <div class="lane-alignment-switch">
-              <label><input type="radio" name="lane-alignment" value="left" data-lane-alignment="left" /><span>Left</span></label>
-              <label><input type="radio" name="lane-alignment" value="centre" data-lane-alignment="centre" /><span>Centre</span></label>
-              <label><input type="radio" name="lane-alignment" value="right" data-lane-alignment="right" /><span>Right</span></label>
-            </div>
-            <small id="lane-alignment-status">Uses country driving rules when available.</small>
-          </fieldset>
-          <div class="smoothing-parameter" data-pipeline-stage-control="passages">
-            <label class="smoothing-parameter-heading" for="passage-match-tolerance">
-              <strong>Passage match tolerance</strong><output id="passage-match-tolerance-value" for="passage-match-tolerance">4 m</output>
-            </label>
-            <input id="passage-match-tolerance" type="range" min="1" max="10" step="0.5" value="4" aria-describedby="passage-match-tolerance-help" />
-            <small id="passage-match-tolerance-help">Maximum horizontal and elevation separation for repeated GPX passages; increase carefully near close roads or different decks.</small>
-          </div>
-          <div class="smoothing-options">
-            <div id="reversal-summary" class="smoothing-option reversal-summary" data-pipeline-stage-control="preparation" hidden>
-              <span class="smoothing-option-copy"><strong>Mapped-road reversals</strong><small id="reversal-count">0 locations</small></span>
-              <span id="reversal-information" class="smoothing-help" tabindex="0" role="img" aria-label="Mapped-road reversals not yet checked">i</span>
-            </div>
-            <label class="smoothing-option" data-pipeline-stage-control="passages" for="snap-to-map-roads">
-              <input id="snap-to-map-roads" type="checkbox" data-smoothing-option="alignToRoads" />
-              <span class="smoothing-option-copy"><strong>Snap to map roads</strong><small>Move nearby points to mapped road centre-lines</small></span>
-              <span class="smoothing-help" tabindex="0" role="img" aria-label="Information about snapping to map roads" title="When enabled, retained GPX points within 5 m of the nearest mapped road centre-line are moved onto it before Euler-spiral fitting, which then uses the road as corridor guidance. More distant points are left in place. The mapped-road reversal check above is independent. Map data may be incomplete or inaccurate.">i</span>
-            </label>
-          </div>
-          <div class="smoothing-parameter" data-pipeline-stage-control="spirals">
-            <label class="smoothing-parameter-heading" for="spiral-fit-tolerance">
-              <strong>Euler guide deviation</strong><output id="spiral-fit-tolerance-value" for="spiral-fit-tolerance">0.50 m</output>
-            </label>
-            <input id="spiral-fit-tolerance" type="range" min="0.01" max="1" step="0.01" value="0.5" aria-describedby="spiral-fit-tolerance-help" />
-            <small id="spiral-fit-tolerance-help">Maximum plan-view distance from the fitted path to its guide at fit stations. Curve sampling error is controlled separately.</small>
-          </div>
-          <label class="smoothing-parameter" data-pipeline-stage-control="output" for="route-elevation-source">
-            <span class="smoothing-parameter-heading"><strong>Route elevation source</strong></span>
-            <select id="route-elevation-source" aria-describedby="route-elevation-source-help">
-              <option value="gpx">Source-based (GPX)</option>
-              <option value="lidar">LiDAR only</option>
-              <option value="terrarium">Terrarium only</option>
-            </select>
-            <small id="route-elevation-source-help">Selected data replaces route heights where available; uncovered points retain GPX values or remain unknown. Terrain always uses the best available source.</small>
-          </label>
-          <label class="correction-strength" data-pipeline-stage-control="output" for="correction-strength">
+          <label class="correction-strength" for="correction-strength">
             <span class="correction-strength-heading"><strong>Correction strength</strong><output id="correction-strength-value" for="correction-strength">100%</output></span>
             <input id="correction-strength" type="range" min="0" max="100" step="1" value="100" disabled />
             <span class="correction-strength-scale"><span>0% · Original</span><span>100% · Optimised</span></span>
           </label>
           <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Open a GPX route to prepare route corrections.</p>
           <button id="apply-proposed-changes" class="apply-proposed-changes panel-action" type="button" disabled>Apply 100% correction</button>
-          <button id="download-track" class="download-track" data-pipeline-stage-control="output" type="button" disabled>Download GPX</button>
           <button id="close-controls" class="panel-close" type="button">Close panel</button>
         </aside>
         <section class="viewer-panel" aria-label="Route, terrain, first-person ride, and elevation profile views">

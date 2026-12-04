@@ -8,22 +8,18 @@ describe("course smoothing controls", () => {
     const document = new DOMParser().parseFromString(html, "text/html");
     const panel = document.querySelector("#track-smoothing-panel")!;
     const open = panel.querySelector("label[for='gpx-file']")!;
-    const pipeline = panel.querySelector("[role='tablist'][aria-label='Route processing stages']")!;
-    const laneAlignment = panel.querySelector(".lane-alignment-control")!;
-    const options = panel.querySelector(".smoothing-options")!;
-    const strength = panel.querySelector("#correction-strength")!;
+    const pipeline = panel.querySelector(".route-pipeline[aria-label='Route processing stages']")!;
+    const correctionStrength = panel.querySelector("#correction-strength")!;
+    const status = panel.querySelector("#track-smoothing-status")!;
     const apply = panel.querySelector("#apply-proposed-changes")!;
-    const download = panel.querySelector("#download-track")!;
     const close = panel.querySelector("#close-controls")!;
 
-    expect(open.compareDocumentPosition(laneAlignment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(open.compareDocumentPosition(pipeline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(pipeline.compareDocumentPosition(laneAlignment) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(laneAlignment.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(options.compareDocumentPosition(strength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(strength.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(apply.compareDocumentPosition(download) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(download.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pipeline.compareDocumentPosition(correctionStrength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(correctionStrength.closest("details")).toBeNull();
+    expect(correctionStrength.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(apply.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(close.nextElementSibling).toBeNull();
   });
 
@@ -39,8 +35,9 @@ describe("course smoothing controls", () => {
     expect(document.querySelector<HTMLInputElement>("#cleanup-removal-percent")?.min).toBe("0");
     expect(document.querySelector<HTMLInputElement>("#cleanup-removal-percent")?.max).toBe("20");
     expect(document.querySelector<HTMLInputElement>("#passage-match-tolerance")?.value).toBe("4");
-    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.min).toBe("0.01");
-    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.max).toBe("1");
+    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.min).toBe("0.1");
+    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.max).toBe("10");
+    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.step).toBe("0.1");
     expect([...document.querySelectorAll<HTMLSelectElement>("#route-elevation-source option")]
       .map((option) => option.value)).toEqual(["gpx", "lidar", "terrarium"]);
     expect(document.querySelector<HTMLSelectElement>("#route-elevation-source")?.value).toBe("gpx");
@@ -64,9 +61,18 @@ describe("course smoothing controls", () => {
 
   it("organizes route options under the pipeline stages they affect", () => {
     const document = new DOMParser().parseFromString(html, "text/html");
+    const stagePanels = [...document.querySelectorAll<HTMLDetailsElement>(".pipeline-stage[data-pipeline-stage]")];
+    const correctionStrength = document.querySelector<HTMLInputElement>("#correction-strength")!;
 
-    expect([...document.querySelectorAll<HTMLButtonElement>("[data-pipeline-stage]")]
-      .map((button) => button.dataset.pipelineStage)).toEqual(["preparation", "passages", "spirals", "output"]);
+    expect(stagePanels
+      .map((stage) => stage.dataset.pipelineStage)).toEqual(["preparation", "passages", "spirals", "output"]);
+    expect(stagePanels.every((stage) => !stage.open && !stage.hasAttribute("open"))).toBe(true);
+    expect(stagePanels.map((stage) => stage.querySelector("summary")?.textContent?.trim())).toEqual([
+      "1 · Input cleanup",
+      "2 · Passage guides",
+      "3 · Euler fit + sampling",
+      "4 · Elevation + output",
+    ]);
     expect(document.querySelector("#reversal-summary")?.getAttribute("data-pipeline-stage-control")).toBe("preparation");
     expect(document.querySelector("label[for='snap-to-map-roads']")
       ?.getAttribute("data-pipeline-stage-control")).toBe("passages");
@@ -80,6 +86,14 @@ describe("course smoothing controls", () => {
       ?.parentElement?.getAttribute("data-pipeline-stage-control")).toBe("spirals");
     expect(document.querySelector("#route-elevation-source")
       ?.closest("[data-pipeline-stage-control]")?.getAttribute("data-pipeline-stage-control")).toBe("output");
+    expect(document.querySelector("#cleanup-removal-percent")?.closest("details")).toBe(stagePanels[0]);
+    expect(document.querySelector("#reversal-summary")?.closest("details")).toBe(stagePanels[0]);
+    expect(document.querySelector("#passage-match-tolerance")?.closest("details")).toBe(stagePanels[1]);
+    expect(document.querySelector("#snap-to-map-roads")?.closest("details")).toBe(stagePanels[1]);
+    expect(document.querySelector("#spiral-fit-tolerance")?.closest("details")).toBe(stagePanels[2]);
+    expect(document.querySelector("#route-elevation-source")?.closest("details")).toBe(stagePanels[3]);
+    expect(document.querySelector("#download-track")?.closest("details")).toBe(stagePanels[3]);
+    expect(stagePanels[3].compareDocumentPosition(correctionStrength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.querySelector("#apply-proposed-changes")
       ?.hasAttribute("data-pipeline-stage-control")).toBe(false);
   });

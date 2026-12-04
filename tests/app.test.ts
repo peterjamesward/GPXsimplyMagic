@@ -147,7 +147,8 @@ describe("Elm-style application state", () => {
       track,
       stageId: "passages",
     }));
-    expect(viewApp(selected.model).pipelineStageSummary).toBe("Passages analyzed.");
+    expect(viewApp(selected.model).pipelineStages.find(({ id }) => id === "passages")?.summary)
+      .toBe("Passages analyzed.");
 
     const applied = updateApp(selected.model, { type: "ApplyProposedChanges" });
     expect(applied.effects).toContainEqual(expect.objectContaining({
@@ -542,6 +543,20 @@ describe("Elm-style application state", () => {
     });
     expect(tolerance.model.trackSmoothingOptions.spiralFitToleranceMeters).toBe(0.12);
     expect(viewApp(tolerance.model).spiralFitToleranceMeters).toBe(0.12);
+
+    const minimumTolerance = updateApp(tolerance.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "spiralFitToleranceMeters",
+      value: 0.01,
+    });
+    expect(minimumTolerance.model.trackSmoothingOptions.spiralFitToleranceMeters).toBe(0.1);
+
+    const maximumTolerance = updateApp(tolerance.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "spiralFitToleranceMeters",
+      value: 12,
+    });
+    expect(maximumTolerance.model.trackSmoothingOptions.spiralFitToleranceMeters).toBe(10);
   });
 
   it("keeps the active stage selected and previews it after its parameters recompute", () => {

@@ -27,8 +27,7 @@ export type AppView = Readonly<{
   laneAlignmentDescription: string;
   laneAlignmentDisabled: boolean;
   selectedPipelineStageId: TrackProposalStageId;
-  pipelineStages: readonly Readonly<{ id: TrackProposalStageId; selected: boolean; disabled: boolean }>[];
-  pipelineStageSummary: string;
+  pipelineStages: readonly Readonly<{ id: TrackProposalStageId; selected: boolean; summary: string }>[];
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -57,6 +56,12 @@ export type AppView = Readonly<{
 
 const views: readonly ViewMode[] = ["route", "map", "ride"];
 const pipelineStageIds: readonly TrackProposalStageId[] = ["preparation", "passages", "spirals", "output"];
+const pipelineStageDescriptions: Readonly<Record<TrackProposalStageId, string>> = Object.freeze({
+  preparation: "input cleanup",
+  passages: "passage guides",
+  spirals: "Euler fitting and sampling",
+  output: "elevation and output",
+});
 
 export const viewApp = (model: AppModel): AppView => {
   const playback = getRidePlaybackPresentation(
@@ -66,7 +71,6 @@ export const viewApp = (model: AppModel): AppView => {
   );
   const distance = model.playback.distanceMeters;
   const isRouteLoaded = model.track !== null;
-  const selectedPipelineStage = model.proposalStages.find(({ id }) => id === model.selectedPipelineStageId);
   const isSelectedStrengthApplied = model.proposedTrackApplied &&
     model.appliedCorrectionStrengthPercent === model.correctionStrengthPercent;
   const shouldRevert = model.proposedTrackApplied &&
@@ -95,7 +99,7 @@ export const viewApp = (model: AppModel): AppView => {
     terrainVisible: model.terrainVisible,
     roadSurfaceWhite: model.roadSurfaceWhite,
     controlsPanelOpen: model.controlsPanelOpen,
-    reversalSummaryHidden: !isRouteLoaded || model.selectedPipelineStageId !== "preparation",
+    reversalSummaryHidden: !isRouteLoaded,
     reversalAnalysisAvailable: model.reversalAnalysisAvailable,
     reversalDistancesMeters: model.reversalDistancesMeters,
     trackSmoothingOptions: model.trackSmoothingOptions,
@@ -116,9 +120,9 @@ export const viewApp = (model: AppModel): AppView => {
     pipelineStages: Object.freeze(pipelineStageIds.map((id) => Object.freeze({
       id,
       selected: id === model.selectedPipelineStageId,
-      disabled: !model.proposalStages.some((stage) => stage.id === id) || model.isTrackSmoothingPending,
+      summary: model.proposalStages.find((stage) => stage.id === id)?.summary ??
+        `Open a GPX route to inspect ${pipelineStageDescriptions[id]}.`,
     }))),
-    pipelineStageSummary: selectedPipelineStage?.summary ?? "Open a GPX route to inspect its processing stages.",
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,

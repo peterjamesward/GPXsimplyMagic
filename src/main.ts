@@ -128,10 +128,8 @@ const passageToleranceValue = document.querySelector<HTMLOutputElement>("#passag
 const spiralToleranceSlider = document.querySelector<HTMLInputElement>("#spiral-fit-tolerance");
 const spiralToleranceValue = document.querySelector<HTMLOutputElement>("#spiral-fit-tolerance-value");
 const routeElevationSourceControl = document.querySelector<HTMLSelectElement>("#route-elevation-source");
-const pipelineStageControls = [...document.querySelectorAll<HTMLButtonElement>("[data-pipeline-stage]")];
-const pipelineStageSummary = document.querySelector<HTMLElement>("#pipeline-stage-summary");
-const pipelineStageDetails = document.querySelector<HTMLElement>("#pipeline-stage-details");
-const pipelineStageSpecificControls = [...document.querySelectorAll<HTMLElement>("[data-pipeline-stage-control]")];
+const pipelineStagePanels = [...document.querySelectorAll<HTMLDetailsElement>(".pipeline-stage[data-pipeline-stage]")];
+const pipelineStageSummaries = [...document.querySelectorAll<HTMLElement>("[data-pipeline-stage-summary]")];
 const smoothingOptionControls = [...document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]")]
   .map((input) => Object.freeze({
     input,
@@ -190,9 +188,8 @@ if (
   spiralToleranceSlider === null ||
   spiralToleranceValue === null ||
   routeElevationSourceControl === null ||
-  pipelineStageSummary === null ||
-  pipelineStageDetails === null ||
-  pipelineStageControls.length !== 4 ||
+  pipelineStagePanels.length !== 4 ||
+  pipelineStageSummaries.length !== 4 ||
   laneAlignmentStatus === null ||
   laneAlignmentControls.length !== 3 ||
   smoothingOptionControls.length !== 1
@@ -269,19 +266,17 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
     input.disabled = view.laneAlignmentDisabled;
   });
   laneAlignmentStatus.textContent = view.laneAlignmentDescription;
-  pipelineStageSpecificControls.forEach((control) => {
-    const stages = control.dataset.pipelineStageControl?.split(" ") ?? [];
-    control.hidden = !stages.includes(view.selectedPipelineStageId);
-  });
   view.pipelineStages.forEach((stage) => {
-    const control = pipelineStageControls.find((button) => button.dataset.pipelineStage === stage.id);
-    if (control === undefined) return;
-    control.disabled = stage.disabled;
-    control.setAttribute("aria-selected", String(stage.selected));
-    control.tabIndex = stage.selected ? 0 : -1;
+    const panel = pipelineStagePanels.find((element) => element.dataset.pipelineStage === stage.id);
+    const summary = pipelineStageSummaries.find((element) => element.dataset.pipelineStageSummary === stage.id);
+    if (panel !== undefined) {
+      panel.dataset.selected = String(stage.selected);
+      const disclosure = panel.querySelector("summary");
+      if (stage.selected) disclosure?.setAttribute("aria-current", "step");
+      else disclosure?.removeAttribute("aria-current");
+    }
+    if (summary !== undefined) summary.textContent = stage.summary;
   });
-  pipelineStageSummary.textContent = view.pipelineStageSummary;
-  pipelineStageDetails.setAttribute("aria-labelledby", `pipeline-stage-${view.selectedPipelineStageId}`);
   renderReversalSummary(
     reversalSummary,
     reversalCount,
@@ -1270,27 +1265,14 @@ const initializeViewer = async (): Promise<void> => {
         }
       });
     });
-    pipelineStageControls.forEach((control, index) => {
-      control.addEventListener("click", () => dispatch({
-        type: "PipelineStageSelected",
-        stageId: control.dataset.pipelineStage as TrackProposalStageId,
-      }));
-      control.addEventListener("keydown", (event: KeyboardEvent) => {
-        const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown"
-          ? (index + 1) % pipelineStageControls.length
-          : event.key === "ArrowLeft" || event.key === "ArrowUp"
-            ? (index + pipelineStageControls.length - 1) % pipelineStageControls.length
-            : event.key === "Home"
-              ? 0
-              : event.key === "End"
-                ? pipelineStageControls.length - 1
-                : null;
-        if (nextIndex === null) return;
-        event.preventDefault();
-        const nextControl = pipelineStageControls[nextIndex];
-        if (nextControl.disabled) return;
-        nextControl.focus();
-        dispatch({ type: "PipelineStageSelected", stageId: nextControl.dataset.pipelineStage as TrackProposalStageId });
+    pipelineStagePanels.forEach((panel) => {
+      panel.addEventListener("toggle", () => {
+        if (panel.open) {
+          dispatch({
+            type: "PipelineStageSelected",
+            stageId: panel.dataset.pipelineStage as TrackProposalStageId,
+          });
+        }
       });
     });
     correctionStrengthSlider.addEventListener("input", () => dispatch({
