@@ -269,7 +269,7 @@ button, input { font: inherit; }
 .track-hover-card[hidden] { display: none; }
 .track-hover-card-title { font-weight: 700; }
 .track-hover-details { margin: 0; display: grid; gap: 3px; }
-.track-hover-row { display: grid; grid-template-columns: minmax(70px, 0.65fr) 1fr; gap: 7px; }
+.track-hover-row { display: grid; grid-template-columns: minmax(35px, 0.65fr) 1fr; gap: 3.5px; }
 .track-hover-row dt { color: rgba(255, 255, 255, 0.78); }
 .track-hover-row dd { margin: 0; font-weight: 600; }
 
