@@ -22,6 +22,7 @@ export type AppView = Readonly<{
   cleanupRemovalPercent: number;
   passageMatchToleranceMeters: number;
   spiralFitToleranceMeters: number;
+  curvatureSmoothingDistanceMeters: number;
   elevationSource: TrackSmoothingOptions["elevationSource"];
   laneAlignment: LaneAlignment | null;
   laneAlignmentDescription: string;
@@ -106,6 +107,7 @@ export const viewApp = (model: AppModel): AppView => {
     cleanupRemovalPercent: model.trackSmoothingOptions.cleanupRemovalPercent,
     passageMatchToleranceMeters: model.trackSmoothingOptions.passageMatchToleranceMeters,
     spiralFitToleranceMeters: model.trackSmoothingOptions.spiralFitToleranceMeters,
+    curvatureSmoothingDistanceMeters: model.trackSmoothingOptions.curvatureSmoothingDistanceMeters,
     elevationSource: model.trackSmoothingOptions.elevationSource,
     laneAlignment: model.trackSmoothingOptions.laneAlignment === "country"
       ? model.countryDrivingSide

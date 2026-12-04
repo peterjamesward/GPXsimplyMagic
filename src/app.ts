@@ -173,6 +173,7 @@ const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: Track
   left.cleanupRemovalPercent === right.cleanupRemovalPercent &&
   left.passageMatchToleranceMeters === right.passageMatchToleranceMeters &&
   left.spiralFitToleranceMeters === right.spiralFitToleranceMeters &&
+  left.curvatureSmoothingDistanceMeters === right.curvatureSmoothingDistanceMeters &&
   left.elevationSource === right.elevationSource;
 
 const matchesSmoothingRequest = (

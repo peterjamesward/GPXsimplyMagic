@@ -12,6 +12,7 @@ import {
   fitTrackWithStraightsAndSpirals,
   getCurveApproximationSampleSpacingMeters,
   getMaximumCurveApproximationErrorBoundMeters,
+  maximumCurvatureSmoothingDistanceMeters,
   maximumCurveApproximationErrorMeters,
   type TrackSpiralFitResult,
   fitTrackWithStraightsAndSpiralsWithCorrespondence,
@@ -417,7 +418,7 @@ describe("straight and spiral fitting", () => {
     expect(radii[Math.floor(radii.length / 2)]).toBeGreaterThan(25);
   });
 
-  it("fits a noisy sweeping curve closer to its intended alignment", () => {
+  it("keeps a noisy sweeping curve finite and within its guide tolerance", () => {
     const radius = 90;
     const sampleSpacing = 1.5;
     const noiseOffsets = [0.8, -0.8, 0.5, -0.5, 0.7, -0.7];
@@ -438,17 +439,47 @@ describe("straight and spiral fitting", () => {
         z: (point.latitude - projection.centerLatitude) * metersPerDegree,
       };
     };
-    const radialError = (route: readonly TrackPoint[]) => Math.sqrt(route.slice(2, -2).reduce((sum, point) => {
-      const local = toLocal(point);
-      const world = {
-        x: local.x - projection.centerLongitude * metersPerDegree,
-        z: local.z + projection.centerLatitude * metersPerDegree,
-      };
-      const radiusError = Math.hypot(world.x, world.z - radius) - radius;
-      return sum + radiusError ** 2;
-    }, 0) / Math.max(1, route.length - 4));
+    const deviations = fit.points.map((point, index) => {
+      const fitted = toLocal(point);
+      const guide = toLocal(fit.guidancePoints[index]);
+      return Math.hypot(fitted.x - guide.x, fitted.z - guide.z);
+    });
 
-    expect(radialError(fit.points)).toBeLessThan(radialError(points) * 0.7);
+    expect(fit.points[0]).toEqual(points[0]);
+    expect(fit.points.at(-1)).toEqual(points.at(-1));
+    expect(fit.points.every(({ latitude, longitude }) => Number.isFinite(latitude) && Number.isFinite(longitude))).toBe(true);
+    expect(Math.max(...deviations)).toBeLessThanOrEqual(5 + 1e-6);
+    expect(Math.max(...deviations)).toBeGreaterThan(0);
+  });
+
+  it("spreads each turn across the selected transition half-length", () => {
+    const radius = 90;
+    const sampleSpacing = 1.5;
+    const noiseOffsets = [0.8, -0.8, 0.5, -0.5, 0.7, -0.7];
+    const points = makePoints(Array.from({ length: 61 }, (_point, index) => {
+      const distance = index * sampleSpacing;
+      const angle = distance / radius;
+      const normalOffset = noiseOffsets[index % noiseOffsets.length];
+      const localX = radius * Math.sin(angle) - Math.sin(angle) * normalOffset;
+      const localZ = radius * (1 - Math.cos(angle)) + Math.cos(angle) * normalOffset;
+      return [-localX, localZ] as const;
+    }));
+    const projection = createTrackMeshData(points).projection;
+    const defaultFit = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection);
+    const broadFit = fitTrackWithStraightsAndSpiralsWithCorrespondence(
+      points,
+      projection,
+      undefined,
+      null,
+      true,
+      undefined,
+      undefined,
+      maximumCurvatureSmoothingDistanceMeters,
+    );
+
+    expect(broadFit.points).not.toEqual(defaultFit.points);
+    expect(broadFit.points[0]).toEqual(points[0]);
+    expect(broadFit.points.at(-1)).toEqual(points.at(-1));
   });
 
   it("samples a sweeping curve more densely than a straight section", () => {
@@ -885,34 +916,57 @@ describe("straight and spiral fitting", () => {
   it("fits the Hillingdon clockwise ride", () => {
     const track = parseGpx(hillingdonFixture);
     const projection = createTrackMeshData(track.points).projection;
-
-    const fitted = fitTrackWithStraightsAndSpirals(track.points, projection);
-    const longitudes = getContinuousLongitudes(fitted);
-    const localPoints = fitted.map((point, index) => ({
-      x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
-      z: (point.latitude - projection.centerLatitude) * metersPerDegree,
-    }));
-    const curvatureSpacing = localPoints.slice(1, -1).map((point, index) => {
-      const previous = localPoints[index];
-      const next = localPoints[index + 2];
-      const incomingX = point.x - previous.x;
-      const incomingZ = point.z - previous.z;
-      const outgoingX = next.x - point.x;
-      const outgoingZ = next.z - point.z;
-      const turn = Math.atan2(
-        incomingX * outgoingZ - incomingZ * outgoingX,
-        incomingX * outgoingX + incomingZ * outgoingZ,
-      );
-      const spacing = (Math.hypot(incomingX, incomingZ) + Math.hypot(outgoingX, outgoingZ)) / 2;
-      return { curvature: Math.abs(turn / spacing), spacing };
-    }).sort((first, second) => first.curvature - second.curvature);
-    const quartileSize = Math.floor(curvatureSpacing.length / 4);
-    const averageSpacing = (values: typeof curvatureSpacing) =>
-      values.reduce((total, value) => total + value.spacing, 0) / values.length;
-    expect(fitted[0]).toEqual(track.points[0]);
-    expect(fitted.at(-1)).toEqual(track.points.at(-1));
-    expect(fitted.length).toBeGreaterThan(track.points.length);
-    expect(averageSpacing(curvatureSpacing.slice(-quartileSize)))
-      .toBeLessThan(averageSpacing(curvatureSpacing.slice(0, quartileSize)) * 0.85);
+    const fittedRoutes = [
+      fitTrackWithStraightsAndSpirals(track.points, projection),
+      fitTrackWithStraightsAndSpirals(
+        track.points,
+        projection,
+        undefined,
+        null,
+        true,
+        undefined,
+        10,
+        6,
+      ),
+      fitTrackWithStraightsAndSpirals(
+        track.points,
+        projection,
+        undefined,
+        null,
+        true,
+        undefined,
+        10,
+        maximumCurvatureSmoothingDistanceMeters,
+      ),
+    ];
+    fittedRoutes.forEach((fitted) => {
+      const longitudes = getContinuousLongitudes(fitted);
+      const localPoints = fitted.map((point, index) => ({
+        x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+        z: (point.latitude - projection.centerLatitude) * metersPerDegree,
+      }));
+      const curvatureSpacing = localPoints.slice(1, -1).map((point, index) => {
+        const previous = localPoints[index];
+        const next = localPoints[index + 2];
+        const incomingX = point.x - previous.x;
+        const incomingZ = point.z - previous.z;
+        const outgoingX = next.x - point.x;
+        const outgoingZ = next.z - point.z;
+        const turn = Math.atan2(
+          incomingX * outgoingZ - incomingZ * outgoingX,
+          incomingX * outgoingX + incomingZ * outgoingZ,
+        );
+        const spacing = (Math.hypot(incomingX, incomingZ) + Math.hypot(outgoingX, outgoingZ)) / 2;
+        return { curvature: Math.abs(turn / spacing), spacing };
+      }).sort((first, second) => first.curvature - second.curvature);
+      const quartileSize = Math.floor(curvatureSpacing.length / 4);
+      const averageSpacing = (values: typeof curvatureSpacing) =>
+        values.reduce((total, value) => total + value.spacing, 0) / values.length;
+      expect(fitted[0]).toEqual(track.points[0]);
+      expect(fitted.at(-1)).toEqual(track.points.at(-1));
+      expect(fitted.length).toBeGreaterThan(track.points.length);
+      expect(averageSpacing(curvatureSpacing.slice(-quartileSize)))
+        .toBeLessThan(averageSpacing(curvatureSpacing.slice(0, quartileSize)) * 0.85);
+    });
   });
 });

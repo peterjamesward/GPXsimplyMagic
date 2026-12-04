@@ -58,6 +58,8 @@ describe("track smoothing", () => {
     ]);
     expect(proposal.stages[0].track.points.length).toBeLessThanOrEqual(track.points.length);
     expect(proposal.stages[2].track.points.length).toBeGreaterThan(0);
+    expect(proposal.stages[2].summary).toContain("Point spacing is refined automatically");
+    expect(proposal.stages[2].summary).not.toContain("curve-to-chord");
     expect(proposal.stages[3].track).toBe(proposal.track);
     expect(proposal.stages[3].summary).toContain("elevation spline");
     expect(Object.isFrozen(proposal.stages)).toBe(true);

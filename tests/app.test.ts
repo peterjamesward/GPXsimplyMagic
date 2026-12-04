@@ -557,6 +557,25 @@ describe("Elm-style application state", () => {
       value: 12,
     });
     expect(maximumTolerance.model.trackSmoothingOptions.spiralFitToleranceMeters).toBe(10);
+
+    const curvatureSmoothing = updateApp(maximumTolerance.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "curvatureSmoothingDistanceMeters",
+      value: 30.34,
+    });
+    expect(curvatureSmoothing.model.trackSmoothingOptions.curvatureSmoothingDistanceMeters).toBe(30);
+    expect(viewApp(curvatureSmoothing.model).curvatureSmoothingDistanceMeters).toBe(30);
+    expect(curvatureSmoothing.effects).toContainEqual(expect.objectContaining({
+      type: "ComputeTrackSmoothing",
+      options: expect.objectContaining({ curvatureSmoothingDistanceMeters: 30 }),
+    }));
+
+    const minimumCurvatureSmoothing = updateApp(curvatureSmoothing.model, {
+      type: "TrackSmoothingParameterChanged",
+      parameter: "curvatureSmoothingDistanceMeters",
+      value: 0.5,
+    });
+    expect(minimumCurvatureSmoothing.model.trackSmoothingOptions.curvatureSmoothingDistanceMeters).toBe(2);
   });
 
   it("keeps the active stage selected and previews it after its parameters recompute", () => {

@@ -127,6 +127,8 @@ const passageToleranceSlider = document.querySelector<HTMLInputElement>("#passag
 const passageToleranceValue = document.querySelector<HTMLOutputElement>("#passage-match-tolerance-value");
 const spiralToleranceSlider = document.querySelector<HTMLInputElement>("#spiral-fit-tolerance");
 const spiralToleranceValue = document.querySelector<HTMLOutputElement>("#spiral-fit-tolerance-value");
+const curvatureSmoothingDistanceSlider = document.querySelector<HTMLInputElement>("#curvature-smoothing-distance");
+const curvatureSmoothingDistanceValue = document.querySelector<HTMLOutputElement>("#curvature-smoothing-distance-value");
 const routeElevationSourceControl = document.querySelector<HTMLSelectElement>("#route-elevation-source");
 const pipelineStagePanels = [...document.querySelectorAll<HTMLDetailsElement>(".pipeline-stage[data-pipeline-stage]")];
 const pipelineStageSummaries = [...document.querySelectorAll<HTMLElement>("[data-pipeline-stage-summary]")];
@@ -187,6 +189,8 @@ if (
   passageToleranceValue === null ||
   spiralToleranceSlider === null ||
   spiralToleranceValue === null ||
+  curvatureSmoothingDistanceSlider === null ||
+  curvatureSmoothingDistanceValue === null ||
   routeElevationSourceControl === null ||
   pipelineStagePanels.length !== 4 ||
   pipelineStageSummaries.length !== 4 ||
@@ -259,6 +263,10 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
     : `${view.spiralFitToleranceMeters.toFixed(2)} m`;
   spiralToleranceValue.value = spiralToleranceLabel;
   spiralToleranceValue.textContent = spiralToleranceLabel;
+  curvatureSmoothingDistanceSlider.value = String(view.curvatureSmoothingDistanceMeters);
+  curvatureSmoothingDistanceSlider.disabled = view.trackSmoothingDisabled;
+  curvatureSmoothingDistanceValue.value = `${view.curvatureSmoothingDistanceMeters} m`;
+  curvatureSmoothingDistanceValue.textContent = `${view.curvatureSmoothingDistanceMeters} m`;
   routeElevationSourceControl.value = view.elevationSource;
   routeElevationSourceControl.disabled = view.trackSmoothingDisabled;
   laneAlignmentControls.forEach((input) => {
@@ -1246,6 +1254,7 @@ const initializeViewer = async (): Promise<void> => {
       Object.freeze({ input: cleanupRemovalSlider, parameter: "cleanupRemovalPercent" }),
       Object.freeze({ input: passageToleranceSlider, parameter: "passageMatchToleranceMeters" }),
       Object.freeze({ input: spiralToleranceSlider, parameter: "spiralFitToleranceMeters" }),
+      Object.freeze({ input: curvatureSmoothingDistanceSlider, parameter: "curvatureSmoothingDistanceMeters" }),
     ];
     parameterControls.forEach(({ input, parameter }) => {
       input.addEventListener("input", () => dispatch({

@@ -8,11 +8,13 @@ import { fromLocalPoint, routeDistances, toLocalPoint, type LocalPoint } from ".
 import { createQuadraticElevationBSpline } from "./elevationSpline";
 import {
   defaultPassageMatchToleranceMeters,
+  defaultCurvatureSmoothingDistanceMeters,
   defaultSpiralFitToleranceMeters,
   fitTrackWithStraightsAndSpiralsWithCorrespondence,
+  maximumCurvatureSmoothingDistanceMeters,
   maximumPassageMatchToleranceMeters,
   maximumSpiralFitToleranceMeters,
-  maximumCurveApproximationErrorMeters,
+  minimumCurvatureSmoothingDistanceMeters,
   minimumPassageMatchToleranceMeters,
   minimumSpiralFitToleranceMeters,
   type RoadSpatialIndex,
@@ -22,13 +24,18 @@ export type LaneAlignment = "left" | "centre" | "right";
 export type LaneAlignmentPreference = LaneAlignment | "country";
 export type TrackSmoothingOption = "alignToRoads";
 export type TrackElevationSource = "gpx" | "lidar" | "terrarium";
-export type TrackSmoothingParameter = "cleanupRemovalPercent" | "passageMatchToleranceMeters" | "spiralFitToleranceMeters";
+export type TrackSmoothingParameter =
+  | "cleanupRemovalPercent"
+  | "passageMatchToleranceMeters"
+  | "spiralFitToleranceMeters"
+  | "curvatureSmoothingDistanceMeters";
 export type TrackSmoothingOptions = Readonly<{
   alignToRoads: boolean;
   laneAlignment: LaneAlignmentPreference;
   cleanupRemovalPercent: number;
   passageMatchToleranceMeters: number;
   spiralFitToleranceMeters: number;
+  curvatureSmoothingDistanceMeters: number;
   elevationSource: TrackElevationSource;
 }>;
 export type TrackSmoothingContext = Readonly<{
@@ -87,6 +94,7 @@ export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze
   cleanupRemovalPercent: 5,
   passageMatchToleranceMeters: defaultPassageMatchToleranceMeters,
   spiralFitToleranceMeters: defaultSpiralFitToleranceMeters,
+  curvatureSmoothingDistanceMeters: defaultCurvatureSmoothingDistanceMeters,
   elevationSource: "gpx",
 });
 
@@ -103,6 +111,11 @@ export const trackSmoothingParameterBounds = Object.freeze({
     min: minimumSpiralFitToleranceMeters,
     max: maximumSpiralFitToleranceMeters,
     decimalPlaces: 2,
+  }),
+  curvatureSmoothingDistanceMeters: Object.freeze({
+    min: minimumCurvatureSmoothingDistanceMeters,
+    max: maximumCurvatureSmoothingDistanceMeters,
+    decimalPlaces: 1,
   }),
 });
 const roadSnapDistanceMeters = 5;
@@ -708,6 +721,12 @@ export const createTrackProposal = (
   const spiralFitToleranceMeters = Number.isFinite(options.spiralFitToleranceMeters)
     ? Math.max(minimumSpiralFitToleranceMeters, Math.min(maximumSpiralFitToleranceMeters, options.spiralFitToleranceMeters))
     : defaultSpiralFitToleranceMeters;
+  const curvatureSmoothingDistanceMeters = Number.isFinite(options.curvatureSmoothingDistanceMeters)
+    ? Math.max(
+      minimumCurvatureSmoothingDistanceMeters,
+      Math.min(maximumCurvatureSmoothingDistanceMeters, options.curvatureSmoothingDistanceMeters),
+    )
+    : defaultCurvatureSmoothingDistanceMeters;
   const roadIndex = roads.length === 0 ? null : createRoadAnalysisIndex(roads, context.projection);
   const elevationAt = options.elevationSource === "gpx" ? undefined : context.elevationAt;
   const resolvedInput = resolveMissingTrackElevations(track.points, elevationAt);
@@ -737,6 +756,7 @@ export const createTrackProposal = (
     true,
     passageMatchToleranceMeters,
     spiralFitToleranceMeters,
+    curvatureSmoothingDistanceMeters,
   );
   const fitCreatesReversal = analyzeAnomalies(fitted.points, roadIndex, context.projection)
     .reversalDistancesMeters.length > baselineReversalCount;
@@ -749,6 +769,7 @@ export const createTrackProposal = (
       false,
       passageMatchToleranceMeters,
       spiralFitToleranceMeters,
+      curvatureSmoothingDistanceMeters,
     )
     : fitted;
   const preserveUnknownElevations = (points: readonly TrackPoint[]): readonly TrackPoint[] =>
@@ -793,7 +814,7 @@ export const createTrackProposal = (
       id: "spirals",
       label: "Euler fit + sampling",
       track: spiralTrack,
-      summary: `Fitted and adaptively sampled ${spiralTrack.points.length} points with a ${spiralFitToleranceMeters} m guide-deviation limit; curve-to-chord sampling error remains at most ${(maximumCurveApproximationErrorMeters * 1000).toFixed(0)} mm.`,
+      summary: `Fitted and adaptively sampled ${spiralTrack.points.length} points with a ${curvatureSmoothingDistanceMeters} m turn-transition half-length and a ${spiralFitToleranceMeters} m guide-deviation limit. Point spacing is refined automatically on tighter bends.`,
     }),
     Object.freeze({
       id: "output",

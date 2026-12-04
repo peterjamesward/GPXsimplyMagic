@@ -38,6 +38,14 @@ describe("course smoothing controls", () => {
     expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.min).toBe("0.1");
     expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.max).toBe("10");
     expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.step).toBe("0.1");
+    expect(document.querySelector<HTMLInputElement>("#spiral-fit-tolerance")?.value).toBe("5");
+    expect(document.querySelector<HTMLInputElement>("#curvature-smoothing-distance")?.min).toBe("2");
+    expect(document.querySelector<HTMLInputElement>("#curvature-smoothing-distance")?.max).toBe("30");
+    expect(document.querySelector<HTMLInputElement>("#curvature-smoothing-distance")?.step).toBe("0.5");
+    expect(document.querySelector<HTMLInputElement>("#curvature-smoothing-distance")?.value).toBe("12");
+    expect(document.querySelector("#spiral-fit-tolerance-help")?.textContent).toContain("broader, smoother bends");
+    expect(document.querySelector("#curvature-smoothing-distance-help")?.textContent)
+      .toContain("triangular curvature ramp");
     expect([...document.querySelectorAll<HTMLSelectElement>("#route-elevation-source option")]
       .map((option) => option.value)).toEqual(["gpx", "lidar", "terrarium"]);
     expect(document.querySelector<HTMLSelectElement>("#route-elevation-source")?.value).toBe("gpx");
@@ -84,6 +92,8 @@ describe("course smoothing controls", () => {
       ?.parentElement?.getAttribute("data-pipeline-stage-control")).toBe("passages");
     expect(document.querySelector("#spiral-fit-tolerance")
       ?.parentElement?.getAttribute("data-pipeline-stage-control")).toBe("spirals");
+    expect(document.querySelector("#curvature-smoothing-distance")
+      ?.parentElement?.getAttribute("data-pipeline-stage-control")).toBe("spirals");
     expect(document.querySelector("#route-elevation-source")
       ?.closest("[data-pipeline-stage-control]")?.getAttribute("data-pipeline-stage-control")).toBe("output");
     expect(document.querySelector("#cleanup-removal-percent")?.closest("details")).toBe(stagePanels[0]);
@@ -91,6 +101,7 @@ describe("course smoothing controls", () => {
     expect(document.querySelector("#passage-match-tolerance")?.closest("details")).toBe(stagePanels[1]);
     expect(document.querySelector("#snap-to-map-roads")?.closest("details")).toBe(stagePanels[1]);
     expect(document.querySelector("#spiral-fit-tolerance")?.closest("details")).toBe(stagePanels[2]);
+    expect(document.querySelector("#curvature-smoothing-distance")?.closest("details")).toBe(stagePanels[2]);
     expect(document.querySelector("#route-elevation-source")?.closest("details")).toBe(stagePanels[3]);
     expect(document.querySelector("#download-track")?.closest("details")).toBe(stagePanels[3]);
     expect(stagePanels[3].compareDocumentPosition(correctionStrength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -83,10 +83,17 @@
               <div class="pipeline-stage-content">
                 <div class="smoothing-parameter" data-pipeline-stage-control="spirals">
                   <label class="smoothing-parameter-heading" for="spiral-fit-tolerance">
-                    <strong>Euler guide deviation</strong><output id="spiral-fit-tolerance-value" for="spiral-fit-tolerance">0.50 m</output>
+                    <strong>Euler guide deviation</strong><output id="spiral-fit-tolerance-value" for="spiral-fit-tolerance">5.00 m</output>
                   </label>
-                  <input id="spiral-fit-tolerance" type="range" min="0.1" max="10" step="0.1" value="0.5" aria-describedby="spiral-fit-tolerance-help" />
-                  <small id="spiral-fit-tolerance-help">Maximum plan-view distance from the fitted path to its guide at fit stations. Curve sampling error is controlled separately.</small>
+                  <input id="spiral-fit-tolerance" type="range" min="0.1" max="10" step="0.1" value="5" aria-describedby="spiral-fit-tolerance-help" />
+                  <small id="spiral-fit-tolerance-help">Limits how far the fitted curve can move from the guide. Increase this to allow broader, smoother bends; it does not control point spacing.</small>
+                </div>
+                <div class="smoothing-parameter" data-pipeline-stage-control="spirals">
+                  <label class="smoothing-parameter-heading" for="curvature-smoothing-distance">
+                    <strong>Curvature transition half-length</strong><output id="curvature-smoothing-distance-value" for="curvature-smoothing-distance">12 m</output>
+                  </label>
+                  <input id="curvature-smoothing-distance" type="range" min="2" max="30" step="0.5" value="12" aria-describedby="curvature-smoothing-distance-help" />
+                  <small id="curvature-smoothing-distance-help">Each input turn is spread into a triangular curvature ramp extending this distance on either side. Larger values create broader turns; output point spacing still adapts to curvature.</small>
                 </div>
                 <p class="pipeline-stage-summary" data-pipeline-stage-summary="spirals" aria-live="polite">Open a GPX route to inspect Euler fitting and sampling.</p>
               </div>
