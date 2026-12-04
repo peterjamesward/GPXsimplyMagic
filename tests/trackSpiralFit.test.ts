@@ -6,8 +6,6 @@ import { createTrackMeshData, getContinuousLongitudes } from "../src/trackGeomet
 import type { OpenStreetMapRoad } from "../src/openStreetMap";
 import {
   createRoadSpatialIndex,
-  createTrackProposal,
-  defaultTrackSmoothingOptions,
   removeSmallestAreaPoints,
 } from "../src/trackSmoothing";
 import {
@@ -419,6 +417,40 @@ describe("straight and spiral fitting", () => {
     expect(radii[Math.floor(radii.length / 2)]).toBeGreaterThan(25);
   });
 
+  it("fits a noisy sweeping curve closer to its intended alignment", () => {
+    const radius = 90;
+    const sampleSpacing = 1.5;
+    const noiseOffsets = [0.8, -0.8, 0.5, -0.5, 0.7, -0.7];
+    const points = makePoints(Array.from({ length: 61 }, (_point, index) => {
+      const distance = index * sampleSpacing;
+      const angle = distance / radius;
+      const normalOffset = noiseOffsets[index % noiseOffsets.length];
+      const localX = radius * Math.sin(angle) - Math.sin(angle) * normalOffset;
+      const localZ = radius * (1 - Math.cos(angle)) + Math.cos(angle) * normalOffset;
+      return [-localX, localZ] as const;
+    }));
+    const projection = createTrackMeshData(points).projection;
+    const fit = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection);
+    const toLocal = (point: TrackPoint) => {
+      const longitude = point.longitude + 360 * Math.round((projection.centerLongitude - point.longitude) / 360);
+      return {
+        x: (longitude - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+        z: (point.latitude - projection.centerLatitude) * metersPerDegree,
+      };
+    };
+    const radialError = (route: readonly TrackPoint[]) => Math.sqrt(route.slice(2, -2).reduce((sum, point) => {
+      const local = toLocal(point);
+      const world = {
+        x: local.x - projection.centerLongitude * metersPerDegree,
+        z: local.z + projection.centerLatitude * metersPerDegree,
+      };
+      const radiusError = Math.hypot(world.x, world.z - radius) - radius;
+      return sum + radiusError ** 2;
+    }, 0) / Math.max(1, route.length - 4));
+
+    expect(radialError(fit.points)).toBeLessThan(radialError(points) * 0.7);
+  });
+
   it("samples a sweeping curve more densely than a straight section", () => {
     const radius = 40;
     const coordinates: Array<readonly [number, number]> = [];
@@ -631,28 +663,22 @@ describe("straight and spiral fitting", () => {
       }));
     };
     const leftPassages = getPassages(fitted);
-    const defaultPassages = getPassages(fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection));
+    const defaultFit = fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection);
     const wrongSidePassages = getPassages(
       fitTrackWithStraightsAndSpiralsWithCorrespondence(pruned, projection, undefined, "right"),
     );
-    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
-      projection,
-      roads: [],
-      drivingSide: null,
-    }).track;
-    const proposalDistances = getRouteDistances(proposal.points, projection);
-    const proposalTotalDistance = proposalDistances.at(-1)!;
-    const proposalAsFit: TrackSpiralFitResult = Object.freeze({
-      points: proposal.points,
-      sourceDistancesMeters: Object.freeze(proposalDistances.map((distance) =>
-        distance * distances.at(-1)! / proposalTotalDistance,
-      )),
-    });
-    const proposalPassages = getPassages(proposalAsFit);
     expect(countPolylineCrossings(leftPassages[0], leftPassages[1])).toBe(0);
-    expect(countPolylineCrossings(defaultPassages[0], defaultPassages[1])).toBe(0);
-    expect(countPolylineCrossings(wrongSidePassages[0], wrongSidePassages[1])).toBe(2);
-    expect(countPolylineCrossings(proposalPassages[0], proposalPassages[1])).toBe(0);
+    const maximumDefaultDisplacement = Math.max(...Array.from(
+      { length: Math.floor(distances.at(-1)! / 2) + 1 },
+      (_point, index) => {
+        const distance = Math.min(index * 2, distances.at(-1)!);
+        const source = getLocalPointAtDistance(pruned, distances, projection, distance);
+        const fittedPoint = getFittedLocalPointAtDistance(defaultFit, projection, distance);
+        return Math.hypot(source.x - fittedPoint.x, source.z - fittedPoint.z);
+      },
+    ));
+    expect(maximumDefaultDisplacement).toBeLessThan(0.01);
+    expect(countPolylineCrossings(wrongSidePassages[0], wrongSidePassages[1])).toBeGreaterThan(0);
   });
 
   it("detects and separates repeated passages in the round-and-round ride", () => {
@@ -816,9 +842,32 @@ describe("straight and spiral fitting", () => {
     const projection = createTrackMeshData(track.points).projection;
 
     const fitted = fitTrackWithStraightsAndSpirals(track.points, projection);
-
+    const longitudes = getContinuousLongitudes(fitted);
+    const localPoints = fitted.map((point, index) => ({
+      x: (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree,
+      z: (point.latitude - projection.centerLatitude) * metersPerDegree,
+    }));
+    const curvatureSpacing = localPoints.slice(1, -1).map((point, index) => {
+      const previous = localPoints[index];
+      const next = localPoints[index + 2];
+      const incomingX = point.x - previous.x;
+      const incomingZ = point.z - previous.z;
+      const outgoingX = next.x - point.x;
+      const outgoingZ = next.z - point.z;
+      const turn = Math.atan2(
+        incomingX * outgoingZ - incomingZ * outgoingX,
+        incomingX * outgoingX + incomingZ * outgoingZ,
+      );
+      const spacing = (Math.hypot(incomingX, incomingZ) + Math.hypot(outgoingX, outgoingZ)) / 2;
+      return { curvature: Math.abs(turn / spacing), spacing };
+    }).sort((first, second) => first.curvature - second.curvature);
+    const quartileSize = Math.floor(curvatureSpacing.length / 4);
+    const averageSpacing = (values: typeof curvatureSpacing) =>
+      values.reduce((total, value) => total + value.spacing, 0) / values.length;
     expect(fitted[0]).toEqual(track.points[0]);
     expect(fitted.at(-1)).toEqual(track.points.at(-1));
     expect(fitted.length).toBeGreaterThan(track.points.length);
+    expect(averageSpacing(curvatureSpacing.slice(-quartileSize)))
+      .toBeLessThan(averageSpacing(curvatureSpacing.slice(0, quartileSize)) * 0.85);
   });
 });

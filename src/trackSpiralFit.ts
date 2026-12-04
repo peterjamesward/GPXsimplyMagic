@@ -19,19 +19,18 @@ type LocalTrackSpiralFitResult = Readonly<{
   points: readonly LocalPoint[];
   sourceDistancesMeters: readonly number[];
 }>;
-type TurnImpulse = Readonly<{
-  stationMeters: number;
-  angleRadians: number;
-  halfLengthMeters: number;
-}>;
-type CurvatureEvent = Readonly<{ stationMeters: number; slopeChange: number }>;
+type CurvatureSample = Readonly<{ stationMeters: number; curvature: number }>;
 type RoutePassageMatch = Readonly<{ partnerIndices: readonly number[] }>;
 type RoutePassageCandidate = Readonly<{ partnerIndex: number; progressDirection: -1 | 1; score: number }>;
 type RoutePassageGuidance = Readonly<{ points: readonly LocalPoint[]; hasSharedPassages: boolean }>;
 
 const maximumFitSampleSpacingMeters = 2;
-export const maximumCurveApproximationErrorMeters = 0.005;
+export const maximumCurveApproximationErrorMeters = 0.001;
 const curvatureTransitionHalfLengthMeters = 12;
+const curvatureEstimateHalfWindowMeters = 6;
+const curvatureMedianHalfWindowMeters = 2;
+const curvatureSmoothHalfWindowMeters = 2;
+const initialHeadingWindowMeters = 8;
 const roadCorridorSearchRadiusMeters = 15;
 const roadHalfWidthMeters = 3;
 const preferredLaneOffsetMeters = roadHalfWidthMeters / 2;
@@ -99,14 +98,6 @@ const fromLocalPoint = (point: LocalPoint, projection: TrackProjection): TrackPo
   });
 };
 
-const signedTurnRadians = (previous: LocalPoint, current: LocalPoint, next: LocalPoint): number => {
-  const incomingX = current.x - previous.x;
-  const incomingZ = current.z - previous.z;
-  const outgoingX = next.x - current.x;
-  const outgoingZ = next.z - current.z;
-  return Math.atan2(incomingX * outgoingZ - incomingZ * outgoingX, incomingX * outgoingX + incomingZ * outgoingZ);
-};
-
 const getCumulativeDistances = (points: readonly LocalPoint[]): readonly number[] => {
   const distances = [0];
   for (let index = 1; index < points.length; index += 1) {
@@ -118,77 +109,89 @@ const getCumulativeDistances = (points: readonly LocalPoint[]): readonly number[
   return distances;
 };
 
-const getTurnImpulses = (
+const normalizeAngleRadians = (angle: number): number => Math.atan2(Math.sin(angle), Math.cos(angle));
+
+const getCurvatureSamples = (
   points: readonly LocalPoint[],
   cumulativeDistances: readonly number[],
-): readonly TurnImpulse[] => {
-  const turns: TurnImpulse[] = [];
-  for (let index = 1; index < points.length - 1; index += 1) {
-    const previous = points[index - 1];
-    const current = points[index];
-    const next = points[index + 1];
-    const incomingLength = cumulativeDistances[index] - cumulativeDistances[index - 1];
-    const outgoingLength = cumulativeDistances[index + 1] - cumulativeDistances[index];
-    if (incomingLength <= 1e-6 || outgoingLength <= 1e-6) continue;
+): readonly CurvatureSample[] => {
+  const totalDistance = cumulativeDistances.at(-1) ?? 0;
+  if (totalDistance <= 1e-6) return Object.freeze([{ stationMeters: 0, curvature: 0 }]);
 
-    const angleRadians = signedTurnRadians(previous, current, next);
-    const absoluteAngle = Math.abs(angleRadians);
-    if (absoluteAngle < 1e-6) continue;
-
-    turns.push(Object.freeze({
-      stationMeters: cumulativeDistances[index],
-      angleRadians,
-      halfLengthMeters: curvatureTransitionHalfLengthMeters,
-    }));
+  const stations = [0];
+  for (let station = maximumFitSampleSpacingMeters; station < totalDistance; station += maximumFitSampleSpacingMeters) {
+    stations.push(station);
   }
-  return Object.freeze(turns);
-};
+  stations.push(totalDistance);
 
-const getCurvatureEvents = (turns: readonly TurnImpulse[]): readonly CurvatureEvent[] =>
-  Object.freeze(turns.flatMap(({ stationMeters, angleRadians, halfLengthMeters }) => {
-    const slope = angleRadians / (halfLengthMeters * halfLengthMeters);
-    return [
-      Object.freeze({ stationMeters: stationMeters - halfLengthMeters, slopeChange: slope }),
-      Object.freeze({ stationMeters, slopeChange: -2 * slope }),
-      Object.freeze({ stationMeters: stationMeters + halfLengthMeters, slopeChange: slope }),
-    ];
-  }).sort((first, second) => first.stationMeters - second.stationMeters));
+  const rawCurvatures = stations.map((station): CurvatureSample => {
+    const beforeDistance = Math.min(curvatureEstimateHalfWindowMeters, station);
+    const afterDistance = Math.min(curvatureEstimateHalfWindowMeters, totalDistance - station);
+    if (beforeDistance <= 1e-6 || afterDistance <= 1e-6) {
+      return Object.freeze({ stationMeters: station, curvature: 0 });
+    }
+    const before = getPointAtDistance(points, cumulativeDistances, station - beforeDistance);
+    const center = getPointAtDistance(points, cumulativeDistances, station);
+    const after = getPointAtDistance(points, cumulativeDistances, station + afterDistance);
+    const firstHeading = Math.atan2(center.z - before.z, center.x - before.x);
+    const secondHeading = Math.atan2(after.z - center.z, after.x - center.x);
+    const averageDistance = (beforeDistance + afterDistance) / 2;
+    return Object.freeze({
+      stationMeters: station,
+      curvature: normalizeAngleRadians(secondHeading - firstHeading) / averageDistance,
+    });
+  });
+
+  let medianWindowStart = 0;
+  let medianWindowEnd = 0;
+  const medianCurvatures = rawCurvatures.map(({ stationMeters }): CurvatureSample => {
+    while (rawCurvatures[medianWindowStart].stationMeters < stationMeters - curvatureMedianHalfWindowMeters) {
+      medianWindowStart += 1;
+    }
+    while (medianWindowEnd + 1 < rawCurvatures.length &&
+      rawCurvatures[medianWindowEnd + 1].stationMeters <= stationMeters + curvatureMedianHalfWindowMeters) {
+      medianWindowEnd += 1;
+    }
+    const neighborhood = rawCurvatures
+      .slice(medianWindowStart, medianWindowEnd + 1)
+      .map(({ curvature }) => curvature)
+      .sort((first, second) => first - second);
+    return Object.freeze({
+      stationMeters,
+      curvature: neighborhood[Math.floor(neighborhood.length / 2)],
+    });
+  });
+
+  let smoothWindowStart = 0;
+  let smoothWindowEnd = 0;
+  return Object.freeze(medianCurvatures.map(({ stationMeters }): CurvatureSample => {
+    while (medianCurvatures[smoothWindowStart].stationMeters < stationMeters - curvatureSmoothHalfWindowMeters) {
+      smoothWindowStart += 1;
+    }
+    while (smoothWindowEnd + 1 < medianCurvatures.length &&
+      medianCurvatures[smoothWindowEnd + 1].stationMeters <= stationMeters + curvatureSmoothHalfWindowMeters) {
+      smoothWindowEnd += 1;
+    }
+    let weightedCurvature = 0;
+    let totalWeight = 0;
+    for (let index = smoothWindowStart; index <= smoothWindowEnd; index += 1) {
+      const sample = medianCurvatures[index];
+      const distance = Math.abs(sample.stationMeters - stationMeters);
+      const weight = 1 - distance / (curvatureSmoothHalfWindowMeters + maximumFitSampleSpacingMeters);
+      weightedCurvature += sample.curvature * weight;
+      totalWeight += weight;
+    }
+    return Object.freeze({ stationMeters, curvature: weightedCurvature / totalWeight });
+  }));
+};
 
 const getCurvatureAtStations = (
   stations: readonly number[],
-  turns: readonly TurnImpulse[],
-  events: readonly CurvatureEvent[],
+  curvatureSamples: readonly CurvatureSample[],
 ): readonly number[] => {
-  const positiveEvents = events.filter((event) => event.stationMeters > 0);
-  let curvature = turns.reduce((total, turn) => {
-    const distance = Math.abs(turn.stationMeters);
-    return distance < turn.halfLengthMeters
-      ? total + turn.angleRadians / turn.halfLengthMeters * (1 - distance / turn.halfLengthMeters)
-      : total;
-  }, 0);
-  let slope = turns.reduce((total, turn) => {
-    const start = turn.stationMeters - turn.halfLengthMeters;
-    const end = turn.stationMeters + turn.halfLengthMeters;
-    const impulseSlope = turn.angleRadians / (turn.halfLengthMeters * turn.halfLengthMeters);
-    if (start <= 0 && turn.stationMeters > 0) return total + impulseSlope;
-    if (turn.stationMeters <= 0 && end > 0) return total - impulseSlope;
-    return total;
-  }, 0);
-  let eventIndex = 0;
-  let previousStation = 0;
-
-  return Object.freeze(stations.map((station) => {
-    while (eventIndex < positiveEvents.length && positiveEvents[eventIndex].stationMeters <= station) {
-      const event = positiveEvents[eventIndex];
-      curvature += slope * (event.stationMeters - previousStation);
-      previousStation = event.stationMeters;
-      slope += event.slopeChange;
-      eventIndex += 1;
-    }
-    curvature += slope * (station - previousStation);
-    previousStation = station;
-    return curvature;
-  }));
+  const sampleStations = curvatureSamples.map(({ stationMeters }) => stationMeters);
+  const sampleCurvatures = curvatureSamples.map(({ curvature }) => curvature);
+  return Object.freeze(stations.map((station) => getValueAtDistance(sampleCurvatures, sampleStations, station)));
 };
 
 const getPointAtDistance = (
@@ -524,52 +527,15 @@ const createSharedPassageLaneGuides = (
   });
 };
 
-const createSharedPassagePreservationWeights = (
-  passageMatches: readonly (RoutePassageMatch | null)[],
-  stations: readonly number[],
-): readonly number[] => {
-  const weights = new Array<number>(passageMatches.length).fill(0);
-  for (let startIndex = 0; startIndex < passageMatches.length;) {
-    if (passageMatches[startIndex] === null) {
-      startIndex += 1;
-      continue;
-    }
-    let endIndex = startIndex;
-    while (endIndex + 1 < passageMatches.length && passageMatches[endIndex + 1] !== null) endIndex += 1;
-    const transitionLength = Math.min(
-      curvatureTransitionHalfLengthMeters,
-      (stations[endIndex] - stations[startIndex]) / 4,
-    );
-    for (let index = startIndex; index <= endIndex; index += 1) weights[index] = 1;
-    for (let index = startIndex - 1; index >= 0; index -= 1) {
-      const progress = 1 - (stations[startIndex] - stations[index]) / transitionLength;
-      if (progress <= 0) break;
-      const clampedProgress = Math.max(0, Math.min(1, progress));
-      weights[index] = clampedProgress * clampedProgress * (3 - 2 * clampedProgress);
-    }
-    for (let index = endIndex + 1; index < passageMatches.length; index += 1) {
-      const progress = 1 - (stations[index] - stations[endIndex]) / transitionLength;
-      if (progress <= 0) break;
-      const clampedProgress = Math.max(0, Math.min(1, progress));
-      weights[index] = clampedProgress * clampedProgress * (3 - 2 * clampedProgress);
-    }
-    startIndex = endIndex + 1;
-  }
-  return Object.freeze(weights);
-};
-
 const createFitStations = (
   totalDistanceMeters: number,
-  turns: readonly TurnImpulse[],
-  curvatureEvents: readonly CurvatureEvent[],
+  curvatureSamples: readonly CurvatureSample[],
 ): readonly number[] => {
   const coarseStations = new Set<number>([0, totalDistanceMeters]);
   for (let distance = maximumFitSampleSpacingMeters; distance < totalDistanceMeters; distance += maximumFitSampleSpacingMeters) {
     coarseStations.add(distance);
   }
-  curvatureEvents.forEach(({ stationMeters }) => {
-    if (stationMeters > 0 && stationMeters < totalDistanceMeters) coarseStations.add(stationMeters);
-  });
+  curvatureSamples.forEach(({ stationMeters }) => coarseStations.add(stationMeters));
 
   const orderedCoarseStations = [...coarseStations]
     .sort((first, second) => first - second)
@@ -579,11 +545,7 @@ const createFitStations = (
       else if (station === totalDistanceMeters) unique[unique.length - 1] = station;
       return unique;
     }, []);
-  const coarseCurvatures = getCurvatureAtStations(
-    orderedCoarseStations,
-    turns,
-    curvatureEvents,
-  );
+  const coarseCurvatures = getCurvatureAtStations(orderedCoarseStations, curvatureSamples);
   const stations = [orderedCoarseStations[0]];
   for (let index = 1; index < orderedCoarseStations.length; index += 1) {
     const start = orderedCoarseStations[index - 1];
@@ -608,8 +570,17 @@ const integrateCurvature = (
   const firstSegment = sourcePoints.find((_point, index) => index > 0 &&
     Math.hypot(sourcePoints[index].x - sourcePoints[index - 1].x, sourcePoints[index].z - sourcePoints[index - 1].z) > 1e-6);
   if (firstSegment === undefined) return sourcePoints;
+  const sourceTotalDistance = cumulativeDistances.at(-1) ?? 0;
+  const initialHeadingPoint = getPointAtDistance(
+    sourcePoints,
+    cumulativeDistances,
+    Math.min(initialHeadingWindowMeters, sourceTotalDistance),
+  );
+  const initialHeadingLength = Math.hypot(initialHeadingPoint.x - first.x, initialHeadingPoint.z - first.z);
   const firstSegmentIndex = sourcePoints.indexOf(firstSegment);
-  let heading = Math.atan2(firstSegment.z - sourcePoints[firstSegmentIndex - 1].z, firstSegment.x - sourcePoints[firstSegmentIndex - 1].x);
+  let heading = initialHeadingLength > 1e-6
+    ? Math.atan2(initialHeadingPoint.z - first.z, initialHeadingPoint.x - first.x)
+    : Math.atan2(firstSegment.z - sourcePoints[firstSegmentIndex - 1].z, firstSegment.x - sourcePoints[firstSegmentIndex - 1].x);
   let x = first.x;
   let z = first.z;
   const integrated = [Object.freeze({ x, z, elevationMeters: first.elevationMeters })];
@@ -645,9 +616,9 @@ const integrateCurvature = (
   const lastIntegrated = integrated[integrated.length - 1];
   const correctionX = last.x - lastIntegrated.x;
   const correctionZ = last.z - lastIntegrated.z;
-  const totalDistance = stations[stations.length - 1];
+  const fitLengthMeters = stations[stations.length - 1];
   return Object.freeze(integrated.map((point, index) => {
-    const progress = stations[index] / totalDistance;
+    const progress = fitLengthMeters <= 1e-6 ? 0 : stations[index] / fitLengthMeters;
     return Object.freeze({
       ...point,
       x: point.x + correctionX * progress,
@@ -681,10 +652,9 @@ const fitCenterlineWithEulerSpirals = (
   if (points.length < 2 || totalDistance <= 1e-6) {
     return Object.freeze({ points, stations: cumulativeDistances, totalDistance });
   }
-  const turns = getTurnImpulses(points, cumulativeDistances);
-  const events = getCurvatureEvents(turns);
-  const stations = createFitStations(totalDistance, turns, events);
-  const curvatures = getCurvatureAtStations(stations, turns, events);
+  const curvatureSamples = getCurvatureSamples(points, cumulativeDistances);
+  const stations = createFitStations(totalDistance, curvatureSamples);
+  const curvatures = getCurvatureAtStations(stations, curvatureSamples);
   const fittedPoints = integrateCurvature(points, cumulativeDistances, stations, curvatures);
   const followsGuide = fittedPoints.slice(1).every((point, index) => {
     const guideStart = getPointAtDistance(points, cumulativeDistances, stations[index]);
@@ -708,14 +678,13 @@ const fitCenterlineWithEulerSpirals = (
 const buildCurvatureFit = (
   localPoints: readonly LocalPoint[],
   cumulativeDistances: readonly number[],
-  turns: readonly TurnImpulse[],
   findRoad?: RoadSpatialIndex,
   trafficSide: TrafficSide = null,
   useRoutePassageGuidance = true,
 ): LocalTrackSpiralFitResult => {
   const totalDistanceMeters = cumulativeDistances[cumulativeDistances.length - 1];
-  const curvatureEvents = getCurvatureEvents(turns);
-  const stations = createFitStations(totalDistanceMeters, turns, curvatureEvents);
+  const curvatureSamples = getCurvatureSamples(localPoints, cumulativeDistances);
+  const stations = createFitStations(totalDistanceMeters, curvatureSamples);
   const baseline = Object.freeze(stations.map((station) => getPointAtDistance(localPoints, cumulativeDistances, station)));
   const routePassageMatches = useRoutePassageGuidance
     ? createRoutePassageMatches(localPoints, cumulativeDistances, stations)
@@ -739,28 +708,22 @@ const buildCurvatureFit = (
     routePassageMatches,
     trafficSide,
   );
+  if (findRoad === undefined && trafficSide === null && passageGuided.hasSharedPassages) {
+    return Object.freeze({ points: baseline, sourceDistancesMeters: stations });
+  }
   if (findRoad !== undefined || passageGuided.hasSharedPassages) {
     const fittedGuide = fitCenterlineWithEulerSpirals(passageGuided.points);
     const guideDistances = getCumulativeDistances(passageGuided.points);
     const sourceDistancesMeters = Object.freeze(fittedGuide.stations.map((distance) =>
       getValueAtDistance(stations, guideDistances, distance),
     ));
-    const preservationWeights = trafficSide === null
-      ? createSharedPassagePreservationWeights(routePassageMatches, stations)
-      : null;
     return Object.freeze({
       points: Object.freeze(fittedGuide.points.map((point, index) => {
         const sourceDistance = sourceDistancesMeters[index];
-        const original = preservationWeights === null
-          ? null
-          : getPointAtDistance(roadGuided, stations, sourceDistance);
-        const preservation = preservationWeights === null
-          ? 0
-          : getValueAtDistance(preservationWeights, stations, sourceDistance);
         const source = getPointAtDistance(localPoints, cumulativeDistances, sourceDistance);
         return Object.freeze({
-          x: original === null ? point.x : point.x + (original.x - point.x) * preservation,
-          z: original === null ? point.z : point.z + (original.z - point.z) * preservation,
+          x: point.x,
+          z: point.z,
           elevationMeters: source.elevationMeters,
         });
       })),
@@ -772,7 +735,7 @@ const buildCurvatureFit = (
       localPoints,
       cumulativeDistances,
       stations,
-      getCurvatureAtStations(stations, turns, curvatureEvents),
+      getCurvatureAtStations(stations, curvatureSamples),
     ), baseline),
     sourceDistancesMeters: stations,
   });
@@ -799,16 +762,13 @@ export const fitTrackWithStraightsAndSpiralsWithCorrespondence = (
     return Object.freeze({ points, sourceDistancesMeters: cumulativeDistances });
   }
 
-  const turns = getTurnImpulses(localPoints, cumulativeDistances);
   const fittedLocalRoute = buildCurvatureFit(
     localPoints,
     cumulativeDistances,
-    turns,
     findRoad,
     trafficSide,
     useRoutePassageGuidance,
   );
-
   const fitted = fittedLocalRoute.points.map((point) => fromLocalPoint(point, projection));
   fitted[0] = points[0];
   fitted[fitted.length - 1] = points[points.length - 1];
