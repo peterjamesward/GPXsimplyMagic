@@ -24,15 +24,15 @@ describe("course smoothing controls", () => {
     const correctionStrength = panel.querySelector("#correction-strength")!;
     const status = panel.querySelector("#track-smoothing-status")!;
     const apply = panel.querySelector("#apply-proposed-changes")!;
-    const close = panel.querySelector("#close-controls")!;
+    const download = panel.querySelector("#download-track")!;
 
     expect(open.compareDocumentPosition(pipeline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(pipeline.compareDocumentPosition(correctionStrength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(correctionStrength.closest("details")).toBeNull();
     expect(correctionStrength.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(status.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(apply.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(close.nextElementSibling).toBeNull();
+    expect(apply.compareDocumentPosition(download) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.querySelector("#close-controls")).toBeNull();
   });
 
   it("exposes road snapping, bounded processing parameters, and route elevation choices", () => {
@@ -115,9 +115,11 @@ describe("course smoothing controls", () => {
     expect(document.querySelector("#spiral-fit-tolerance")?.closest("details")).toBe(stagePanels[2]);
     expect(document.querySelector("#curvature-smoothing-distance")?.closest("details")).toBe(stagePanels[2]);
     expect(document.querySelector("#route-elevation-source")?.closest("details")).toBe(stagePanels[3]);
-    expect(document.querySelector("#download-track")?.closest("details")).toBe(stagePanels[3]);
+    expect(document.querySelector("#download-track")?.closest("details")).toBeNull();
     expect(stagePanels[3].compareDocumentPosition(correctionStrength) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(document.querySelector("#apply-proposed-changes")
       ?.hasAttribute("data-pipeline-stage-control")).toBe(false);
+    expect(document.querySelector("#apply-proposed-changes")!
+      .compareDocumentPosition(document.querySelector("#download-track")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

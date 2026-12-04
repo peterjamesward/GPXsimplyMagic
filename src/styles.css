@@ -186,11 +186,10 @@ button, input { font: inherit; }
 .apply-proposed-changes.is-revert:not(:disabled):hover { background: #f4b4a4; }
 .apply-proposed-changes:disabled { border-color: rgba(191, 216, 206, 0.16); background: rgba(191, 216, 206, 0.09); color: #75847d; cursor: not-allowed; }
 .panel-action { width: 100%; }
-.panel-close, .show-controls { min-height: 31px; padding: 0 10px; border: 1px solid rgba(191, 216, 206, 0.2); border-radius: 6px; background: rgba(191, 216, 206, 0.08); color: #dce7e1; font-size: 11px; font-weight: 600; cursor: pointer; }
-.panel-close { margin-top: auto; }
+.show-controls { min-height: 31px; padding: 0 10px; border: 1px solid rgba(191, 216, 206, 0.2); border-radius: 6px; background: rgba(191, 216, 206, 0.08); color: #dce7e1; font-size: 11px; font-weight: 600; cursor: pointer; }
 .show-controls[hidden] { display: none; }
-.panel-close:hover, .show-controls:hover { background: rgba(191, 216, 206, 0.16); }
-.panel-close:focus-visible, .show-controls:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.show-controls:hover { background: rgba(191, 216, 206, 0.16); }
+.show-controls:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .proposal-controls { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .route-comparison-legend { display: flex; flex: 0 0 auto; gap: 9px; color: #bdc9c3; font-size: 10px; white-space: nowrap; }
 .route-comparison-legend[hidden] { display: none; }

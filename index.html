@@ -110,7 +110,6 @@
                   </select>
                   <small id="route-elevation-source-help">Selected data replaces route heights where available; uncovered points retain GPX values or remain unknown. Terrain always uses the best available source.</small>
                 </label>
-                <button id="download-track" class="download-track" data-pipeline-stage-control="output" type="button" disabled>Download GPX</button>
                 <p class="pipeline-stage-summary" data-pipeline-stage-summary="output" aria-live="polite">Open a GPX route to inspect elevation and output.</p>
               </div>
             </details>
@@ -122,7 +121,7 @@
           </label>
           <p id="track-smoothing-status" class="track-smoothing-status" role="status" aria-live="polite">Open a GPX route to prepare route corrections.</p>
           <button id="apply-proposed-changes" class="apply-proposed-changes panel-action" type="button" disabled>Apply 100% correction</button>
-          <button id="close-controls" class="panel-close" type="button">Close panel</button>
+          <button id="download-track" class="download-track" type="button" disabled>Download GPX</button>
         </aside>
         <section class="viewer-panel" aria-label="Route, terrain, first-person ride, and elevation profile views">
           <div class="viewer-toolbar">

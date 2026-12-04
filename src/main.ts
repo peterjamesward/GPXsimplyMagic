@@ -117,7 +117,6 @@ const routeComparisonCurrent = document.querySelector<HTMLElement>("#route-compa
 const routeComparisonProposed = document.querySelector<HTMLElement>("#route-comparison-proposed");
 const downloadTrackButton = document.querySelector<HTMLButtonElement>("#download-track");
 const trackSmoothingPanel = document.querySelector<HTMLElement>("#track-smoothing-panel");
-const closeControlsButton = document.querySelector<HTMLButtonElement>("#close-controls");
 const showControlsButton = document.querySelector<HTMLButtonElement>("#show-controls");
 const reversalCount = document.querySelector<HTMLElement>("#reversal-count");
 const reversalInformation = document.querySelector<HTMLElement>("#reversal-information");
@@ -180,7 +179,6 @@ if (
   routeComparisonProposed === null ||
   downloadTrackButton === null ||
   trackSmoothingPanel === null ||
-  closeControlsButton === null ||
   showControlsButton === null ||
   reversalCount === null ||
   reversalInformation === null ||
@@ -1217,7 +1215,6 @@ const initializeViewer = async (): Promise<void> => {
     showRouteViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "route" }));
     showMapViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "map" }));
     showRideViewButton.addEventListener("click", () => dispatch({ type: "SelectView", view: "ride" }));
-    closeControlsButton.addEventListener("click", () => dispatch({ type: "SetControlsPanelOpen", open: false }));
     showControlsButton.addEventListener("click", () => dispatch({ type: "SetControlsPanelOpen", open: true }));
     viewTabs.forEach((tab, index) => {
       tab.addEventListener("keydown", (event: KeyboardEvent) => {
