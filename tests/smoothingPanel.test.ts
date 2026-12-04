@@ -4,6 +4,18 @@ import { describe, expect, it } from "vitest";
 import html from "../index.html?raw";
 
 describe("course smoothing controls", () => {
+  it("provides a Ride speed slider from 10 to 100 km/h", () => {
+    const document = new DOMParser().parseFromString(html, "text/html");
+    const speed = document.querySelector<HTMLInputElement>("#ride-speed");
+
+    expect(speed?.type).toBe("range");
+    expect(speed?.min).toBe("10");
+    expect(speed?.max).toBe("100");
+    expect(speed?.step).toBe("1");
+    expect(speed?.value).toBe("25");
+    expect(document.querySelector("#ride-speed-value")?.textContent).toBe("25 km/h");
+  });
+
   it("keeps route options in the left panel in the requested order", () => {
     const document = new DOMParser().parseFromString(html, "text/html");
     const panel = document.querySelector("#track-smoothing-panel")!;

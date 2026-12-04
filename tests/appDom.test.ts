@@ -19,14 +19,16 @@ const createElements = () => {
     <button id="rewind"></button>
     <button id="play"></button>
     <input id="progress" type="range" />
-    <select id="speed"><option value="25">25 km/h</option><option value="45">45 km/h</option></select>
+    <input id="speed" type="range" min="10" max="100" step="1" value="25" />
+    <output id="speed-value">25 km/h</output>
     <output id="readout"></output>
   `;
   return {
     rewindButton: document.querySelector<HTMLButtonElement>("#rewind")!,
     playButton: document.querySelector<HTMLButtonElement>("#play")!,
     progress: document.querySelector<HTMLInputElement>("#progress")!,
-    speed: document.querySelector<HTMLSelectElement>("#speed")!,
+    speed: document.querySelector<HTMLInputElement>("#speed")!,
+    speedValue: document.querySelector<HTMLOutputElement>("#speed-value")!,
     readout: document.querySelector<HTMLOutputElement>("#readout")!,
   };
 };
@@ -53,6 +55,27 @@ describe("Ride control DOM rendering", () => {
     renderRideControls(controls, viewApp(routeModel).ride);
     expect(controls.rewindButton.disabled).toBe(false);
   });
+
+  it("keeps the speed slider and its live value synchronized with playback state", () => {
+    const controls = createElements();
+    const routeModel = updateApp(createAppModel(), {
+      type: "TrackParsed",
+      requestId: 0,
+      track,
+      fileName: "route.gpx",
+    }).model;
+    const speedModel = updateApp(routeModel, {
+      type: "RideSpeedChanged",
+      speedKilometersPerHour: 73,
+    }).model;
+
+    renderRideControls(controls, viewApp(speedModel).ride);
+
+    expect(controls.speed.disabled).toBe(false);
+    expect(controls.speed.value).toBe("73");
+    expect(controls.speedValue.textContent).toBe("73 km/h");
+  });
+
   it("does not replace the Pause button label during unchanged playback frames", () => {
     const controls = createElements();
     const runtime = createAppRuntime(

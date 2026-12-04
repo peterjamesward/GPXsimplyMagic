@@ -733,13 +733,13 @@ describe("Elm-style application state", () => {
     const speedControl = new EventTarget();
     let selectedSpeed = 45;
     button.addEventListener("click", () => runtime.dispatch({ type: "RideActionActivated" }));
-    speedControl.addEventListener("change", () => runtime.dispatch({
+    speedControl.addEventListener("input", () => runtime.dispatch({
       type: "RideSpeedChanged",
       speedKilometersPerHour: selectedSpeed,
     }));
 
     button.dispatchEvent(new Event("click"));
-    speedControl.dispatchEvent(new Event("change"));
+    speedControl.dispatchEvent(new Event("input"));
     button.dispatchEvent(new Event("click"));
     expect(runtime.getModel().playback.isPlaying).toBe(false);
     expect(runtime.getModel().playback.speedKilometersPerHour).toBe(45);

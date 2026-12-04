@@ -4,7 +4,8 @@ export type RideControlElements = Readonly<{
   rewindButton: HTMLButtonElement;
   playButton: HTMLButtonElement;
   progress: HTMLInputElement;
-  speed: HTMLSelectElement;
+  speed: HTMLInputElement;
+  speedValue: HTMLOutputElement;
   readout: HTMLOutputElement;
 }>;
 
@@ -43,11 +44,12 @@ export const renderRideControls = (
   elements: RideControlElements,
   ride: AppView["ride"],
 ): void => {
-  const { rewindButton, playButton, progress, speed, readout } = elements;
+  const { rewindButton, playButton, progress, speed, speedValue, readout } = elements;
   const buttonLabel = ride.buttonLabel;
   const pressed = String(ride.isPressed);
   const progressValue = String(ride.progress);
-  const speedValue = String(ride.speedKilometersPerHour);
+  const speedInputValue = String(ride.speedKilometersPerHour);
+  const speedLabel = `${ride.speedKilometersPerHour} km/h`;
 
   if (rewindButton.disabled !== ride.rewindDisabled) rewindButton.disabled = ride.rewindDisabled;
   if (playButton.disabled !== ride.isDisabled) playButton.disabled = ride.isDisabled;
@@ -57,6 +59,7 @@ export const renderRideControls = (
   if (progress.disabled !== ride.isDisabled) progress.disabled = ride.isDisabled;
   if (progress.value !== progressValue) progress.value = progressValue;
   if (speed.disabled !== ride.isDisabled) speed.disabled = ride.isDisabled;
-  if (speed.value !== speedValue) speed.value = speedValue;
+  if (speed.value !== speedInputValue) speed.value = speedInputValue;
+  if (speedValue.textContent !== speedLabel) speedValue.textContent = speedLabel;
   if (readout.textContent !== ride.readout) readout.textContent = ride.readout;
 };

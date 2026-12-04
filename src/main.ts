@@ -94,7 +94,8 @@ const rideControls = document.querySelector<HTMLElement>("#ride-controls");
 const rideRewindButton = document.querySelector<HTMLButtonElement>("#ride-rewind");
 const ridePlayButton = document.querySelector<HTMLButtonElement>("#ride-play");
 const rideProgress = document.querySelector<HTMLInputElement>("#ride-progress");
-const rideSpeed = document.querySelector<HTMLSelectElement>("#ride-speed");
+const rideSpeed = document.querySelector<HTMLInputElement>("#ride-speed");
+const rideSpeedValue = document.querySelector<HTMLOutputElement>("#ride-speed-value");
 const rideReadout = document.querySelector<HTMLOutputElement>("#ride-readout");
 const routeViewPanel = document.querySelector<HTMLElement>("#route-view-panel");
 const terrainViewPanel = document.querySelector<HTMLElement>("#terrain-view-panel");
@@ -157,6 +158,7 @@ if (
   ridePlayButton === null ||
   rideProgress === null ||
   rideSpeed === null ||
+  rideSpeedValue === null ||
   rideReadout === null ||
   routeViewPanel === null ||
   terrainViewPanel === null ||
@@ -208,6 +210,7 @@ const rideControlElements = {
   playButton: ridePlayButton,
   progress: rideProgress,
   speed: rideSpeed,
+  speedValue: rideSpeedValue,
   readout: rideReadout,
 };
 
@@ -571,7 +574,7 @@ const initializeViewer = async (): Promise<void> => {
     rideProgress.addEventListener("input", () => {
       dispatch({ type: "RideSeekChanged", progress: Number(rideProgress.value) });
     });
-    rideSpeed.addEventListener("change", () => {
+    rideSpeed.addEventListener("input", () => {
       dispatch({ type: "RideSpeedChanged", speedKilometersPerHour: Number(rideSpeed.value) });
     });
     const profileResizeObserver = new ResizeObserver(() => profileView.refresh());

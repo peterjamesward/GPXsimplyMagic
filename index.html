@@ -168,13 +168,10 @@
                     <button id="ride-rewind" class="ride-rewind" type="button" title="Rewind and play from the selected start point" aria-label="Rewind and play from the temporary start point" disabled>↶ Rewind</button>
                     <button id="ride-play" type="button" aria-pressed="false" aria-describedby="ride-readout" disabled>Start ride</button>
                     <label class="ride-seek" for="ride-progress"><span class="visually-hidden">Ride position along route</span><input id="ride-progress" type="range" min="0" max="1000" value="0" disabled /></label>
-                    <label class="ride-speed-label" for="ride-speed">Speed
-                      <select id="ride-speed" disabled>
-                        <option value="15">15 km/h</option>
-                        <option value="25" selected>25 km/h</option>
-                        <option value="35">35 km/h</option>
-                        <option value="45">45 km/h</option>
-                      </select>
+                    <label class="ride-speed-label" for="ride-speed">
+                      <span>Speed</span>
+                      <output id="ride-speed-value" for="ride-speed">25 km/h</output>
+                      <input id="ride-speed" type="range" min="10" max="100" step="1" value="25" aria-label="Ride speed in kilometres per hour" disabled />
                     </label>
                     <output id="ride-readout" class="ride-readout">Load a route to ride</output>
                   </div>
