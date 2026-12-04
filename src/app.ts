@@ -12,8 +12,13 @@ import {
 } from "./ridePlayback";
 import {
   defaultTrackSmoothingOptions,
+  trackSmoothingParameterBounds,
   type TrackSmoothingOption,
+  type TrackSmoothingParameter,
   type TrackSmoothingOptions,
+  type TrackElevationSource,
+  type TrackProposalStage,
+  type TrackProposalStageId,
 } from "./trackSmoothing";
 import { createTrackBlendPlan, interpolateTrackPlan, type TrackBlendPlan } from "./trackBlend";
 
@@ -30,6 +35,8 @@ export type AppModel = Readonly<{
   trackFileName: string | null;
   processedTrack: Track | null;
   proposedTrack: Track | null;
+  proposalStages: readonly TrackProposalStage[];
+  selectedPipelineStageId: TrackProposalStageId;
   previewTrack: Track | null;
   trackBlendPlan: TrackBlendPlan | null;
   proposedTrackApplied: boolean;
@@ -64,10 +71,13 @@ export type AppMessage =
   | Readonly<{ type: "RevertAppliedChanges" }>
   | Readonly<{ type: "CorrectionStrengthChanged"; strengthPercent: number }>
   | Readonly<{ type: "TrackSmoothingOptionChanged"; option: TrackSmoothingOption; enabled: boolean }>
+  | Readonly<{ type: "TrackSmoothingParameterChanged"; parameter: TrackSmoothingParameter; value: number }>
+  | Readonly<{ type: "TrackElevationSourceChanged"; source: TrackElevationSource }>
   | Readonly<{ type: "TrackLaneAlignmentChanged"; alignment: Exclude<TrackSmoothingOptions["laneAlignment"], "country"> }>
+  | Readonly<{ type: "PipelineStageSelected"; stageId: TrackProposalStageId }>
   | Readonly<{ type: "RouteDrivingSideDetected"; drivingSide: RoadDrivingSide | null }>
   | Readonly<{ type: "RefreshTrackSmoothing" }>
-  | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track; reversalAnalysisAvailable: boolean; reversalDistancesMeters: readonly number[] }>
+  | Readonly<{ type: "TrackSmoothingComputed"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track; stages: readonly TrackProposalStage[]; reversalAnalysisAvailable: boolean; reversalDistancesMeters: readonly number[] }>
   | Readonly<{ type: "TrackPreviewRendered"; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions; track: Track }>
   | Readonly<{ type: "TrackSmoothingApplied"; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number; track: Track }>
   | Readonly<{ type: "TrackReverted"; requestId: number; sourceTrack: Track; proposalTrack: Track; options: TrackSmoothingOptions }>
@@ -94,6 +104,7 @@ export type AppEffect =
   | Readonly<{ type: "RenderTrackBaseline"; track: Track; requestId: number }>
   | Readonly<{ type: "DownloadTrack"; track: Track; sourceFileName: string }>
   | Readonly<{ type: "RenderTrackPreview"; track: Track; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number }>
+  | Readonly<{ type: "RenderPipelineStagePreview"; track: Track; stageId: TrackProposalStageId; requestId: number; previewRequestId: number; sourceTrack: Track; options: TrackSmoothingOptions }>
   | Readonly<{ type: "ComputeTrackSmoothing"; track: Track; requestId: number; options: TrackSmoothingOptions }>
   | Readonly<{ type: "RenderSmoothedTrack"; track: Track; requestId: number; sourceTrack: Track; options: TrackSmoothingOptions; strengthPercent: number }>
   | Readonly<{ type: "RenderRevertedTrack"; requestId: number; sourceTrack: Track; proposalTrack: Track; previewTrack: Track; options: TrackSmoothingOptions }>
@@ -119,6 +130,8 @@ export const createAppModel = (
   trackFileName: null,
   processedTrack: null,
   proposedTrack: null,
+  proposalStages: Object.freeze([]),
+  selectedPipelineStageId: "output",
   previewTrack: null,
   trackBlendPlan: null,
   proposedTrackApplied: false,
@@ -156,8 +169,11 @@ const status = (message: string, isError = false): AppStatus => Object.freeze({ 
 
 const areTrackSmoothingOptionsEqual = (left: TrackSmoothingOptions, right: TrackSmoothingOptions): boolean =>
   left.alignToRoads === right.alignToRoads &&
-  left.useDemElevations === right.useDemElevations &&
-  left.laneAlignment === right.laneAlignment;
+  left.laneAlignment === right.laneAlignment &&
+  left.cleanupRemovalPercent === right.cleanupRemovalPercent &&
+  left.passageMatchToleranceMeters === right.passageMatchToleranceMeters &&
+  left.spiralFitToleranceMeters === right.spiralFitToleranceMeters &&
+  left.elevationSource === right.elevationSource;
 
 const matchesSmoothingRequest = (
   requestOptions: TrackSmoothingOptions,
@@ -177,6 +193,7 @@ const requestTrackSmoothingOptionsUpdate = (
   return updated({
     ...model,
     processedTrack: sourceTrack,
+    proposalStages: Object.freeze([]),
     trackSmoothingOptions,
     proposedTrack: null,
     previewTrack: null,
@@ -227,6 +244,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
         trackFileName: message.fileName,
         processedTrack: message.track,
         proposedTrack: null,
+        proposalStages: Object.freeze([]),
+        selectedPipelineStageId: "output",
         previewTrack: null,
         trackBlendPlan: null,
         proposedTrackApplied: false,
@@ -285,6 +304,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       ) return unchanged(model);
       return updated({
         ...model,
+        selectedPipelineStageId: "output",
         previewRequestId: model.previewRequestId + 1,
         isTrackSmoothingPending: true,
         status: status(`Applying the ${model.correctionStrengthPercent}% route correction across all views…`),
@@ -305,6 +325,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       ) return unchanged(model);
       return updated({
         ...model,
+        selectedPipelineStageId: "output",
         previewRequestId: model.previewRequestId + 1,
         isTrackSmoothingPending: true,
         status: status("Restoring the original GPX across all views…"),
@@ -327,7 +348,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
 
       const previewTrack = interpolateTrackPlan(model.trackBlendPlan, correctionStrengthPercent);
       const previewRequestId = model.previewRequestId + 1;
-      return updated({ ...model, correctionStrengthPercent, previewTrack, previewRequestId }, [{
+      return updated({ ...model, correctionStrengthPercent, previewTrack, previewRequestId, selectedPipelineStageId: "output" }, [{
         type: "RenderTrackPreview",
         track: previewTrack,
         requestId: model.trackRequestId,
@@ -402,11 +423,49 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       const trackSmoothingOptions = Object.freeze({ ...model.trackSmoothingOptions, [message.option]: message.enabled });
       return requestTrackSmoothingOptionsUpdate(model, trackSmoothingOptions);
     }
+    case "TrackSmoothingParameterChanged": {
+      if (!Number.isFinite(message.value)) return unchanged(model);
+      const bounds = trackSmoothingParameterBounds[message.parameter];
+      const scale = 10 ** bounds.decimalPlaces;
+      const value = Math.round(Math.max(bounds.min, Math.min(bounds.max, message.value)) * scale) / scale;
+      if (model.trackSmoothingOptions[message.parameter] === value) return unchanged(model);
+      return requestTrackSmoothingOptionsUpdate(model, Object.freeze({
+        ...model.trackSmoothingOptions,
+        [message.parameter]: value,
+      }));
+    }
+    case "TrackElevationSourceChanged":
+      return model.trackSmoothingOptions.elevationSource === message.source
+        ? unchanged(model)
+        : requestTrackSmoothingOptionsUpdate(model, Object.freeze({
+            ...model.trackSmoothingOptions,
+            elevationSource: message.source,
+          }));
     case "TrackLaneAlignmentChanged":
       return requestTrackSmoothingOptionsUpdate(model, Object.freeze({
         ...model.trackSmoothingOptions,
         laneAlignment: message.alignment,
       }));
+    case "PipelineStageSelected": {
+      const stage = model.proposalStages.find(({ id }) => id === message.stageId);
+      if (
+        stage === undefined || message.stageId === model.selectedPipelineStageId ||
+        model.track === null || model.isTrackSmoothingPending
+      ) {
+        return unchanged(model);
+      }
+      const previewRequestId = model.previewRequestId + 1;
+      const stageTrack = stage.id === "output" ? model.previewTrack ?? stage.track : stage.track;
+      return updated({ ...model, selectedPipelineStageId: stage.id, previewRequestId }, [{
+        type: "RenderPipelineStagePreview",
+        track: stageTrack,
+        stageId: stage.id,
+        requestId: model.trackRequestId,
+        previewRequestId,
+        sourceTrack: model.track,
+        options: model.trackSmoothingOptions,
+      }]);
+    }
     case "RouteDrivingSideDetected":
       return model.countryDrivingSide === message.drivingSide
         ? unchanged(model)
@@ -418,6 +477,8 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
             ...model,
             processedTrack: model.track,
             proposedTrack: null,
+            proposalStages: Object.freeze([]),
+            selectedPipelineStageId: "output",
             previewTrack: null,
             trackBlendPlan: null,
             previewRequestId: model.previewRequestId + 1,
@@ -442,23 +503,36 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       const trackBlendPlan = createTrackBlendPlan(model.track, message.track);
       const previewTrack = interpolateTrackPlan(trackBlendPlan, model.correctionStrengthPercent);
       const previewRequestId = model.previewRequestId + 1;
+      const selectedStage = message.stages.find(({ id }) => id === model.selectedPipelineStageId);
+      const previewEffect: AppEffect = selectedStage === undefined || selectedStage.id === "output"
+        ? {
+            type: "RenderTrackPreview",
+            track: previewTrack,
+            requestId: message.requestId,
+            previewRequestId,
+            sourceTrack: message.sourceTrack,
+            options: message.options,
+            strengthPercent: model.correctionStrengthPercent,
+          }
+        : {
+            type: "RenderPipelineStagePreview",
+            track: selectedStage.track,
+            stageId: selectedStage.id,
+            requestId: message.requestId,
+            previewRequestId,
+            sourceTrack: message.sourceTrack,
+            options: message.options,
+          };
       return updated({
         ...model,
         proposedTrack: message.track,
+        proposalStages: message.stages,
         previewTrack,
         trackBlendPlan,
         previewRequestId,
         reversalAnalysisAvailable: message.reversalAnalysisAvailable,
         reversalDistancesMeters: message.reversalDistancesMeters,
-      }, [{
-        type: "RenderTrackPreview",
-        track: previewTrack,
-        requestId: message.requestId,
-        previewRequestId,
-        sourceTrack: message.sourceTrack,
-        options: message.options,
-        strengthPercent: model.correctionStrengthPercent,
-      }]);
+      }, [previewEffect]);
     }
     case "TrackPreviewRendered":
       return message.requestId !== model.trackRequestId ||
@@ -489,6 +563,7 @@ export const updateApp = (model: AppModel, message: AppMessage): AppUpdate => {
       return updated({
         ...model,
         proposedTrack: null,
+        proposalStages: Object.freeze([]),
         previewTrack: null,
         trackBlendPlan: null,
         reversalAnalysisAvailable: false,

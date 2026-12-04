@@ -35,6 +35,7 @@ import { createTrackProfileView } from "./trackProfileView";
 import {
   createTerrainDemLoader,
   getTerrainElevationSourceLabel,
+  getTerrainElevationSamplerForSource,
   getTerrainTileCoverage,
   retainBestTerrainElevation,
   type TerrainDemData,
@@ -69,7 +70,10 @@ import {
   defaultTrackSmoothingOptions,
   createTrackProposal,
   type LaneAlignment,
+  type TrackProposalStageId,
   type TrackSmoothingOption,
+  type TrackSmoothingParameter,
+  type TrackElevationSource,
 } from "./trackSmoothing";
 import "./styles.css";
 
@@ -117,6 +121,17 @@ const showControlsButton = document.querySelector<HTMLButtonElement>("#show-cont
 const reversalCount = document.querySelector<HTMLElement>("#reversal-count");
 const reversalInformation = document.querySelector<HTMLElement>("#reversal-information");
 const reversalSummary = document.querySelector<HTMLElement>("#reversal-summary");
+const cleanupRemovalSlider = document.querySelector<HTMLInputElement>("#cleanup-removal-percent");
+const cleanupRemovalValue = document.querySelector<HTMLOutputElement>("#cleanup-removal-percent-value");
+const passageToleranceSlider = document.querySelector<HTMLInputElement>("#passage-match-tolerance");
+const passageToleranceValue = document.querySelector<HTMLOutputElement>("#passage-match-tolerance-value");
+const spiralToleranceSlider = document.querySelector<HTMLInputElement>("#spiral-fit-tolerance");
+const spiralToleranceValue = document.querySelector<HTMLOutputElement>("#spiral-fit-tolerance-value");
+const routeElevationSourceControl = document.querySelector<HTMLSelectElement>("#route-elevation-source");
+const pipelineStageControls = [...document.querySelectorAll<HTMLButtonElement>("[data-pipeline-stage]")];
+const pipelineStageSummary = document.querySelector<HTMLElement>("#pipeline-stage-summary");
+const pipelineStageDetails = document.querySelector<HTMLElement>("#pipeline-stage-details");
+const pipelineStageSpecificControls = [...document.querySelectorAll<HTMLElement>("[data-pipeline-stage-control]")];
 const smoothingOptionControls = [...document.querySelectorAll<HTMLInputElement>("[data-smoothing-option]")]
   .map((input) => Object.freeze({
     input,
@@ -168,9 +183,19 @@ if (
   reversalCount === null ||
   reversalInformation === null ||
   reversalSummary === null ||
+  cleanupRemovalSlider === null ||
+  cleanupRemovalValue === null ||
+  passageToleranceSlider === null ||
+  passageToleranceValue === null ||
+  spiralToleranceSlider === null ||
+  spiralToleranceValue === null ||
+  routeElevationSourceControl === null ||
+  pipelineStageSummary === null ||
+  pipelineStageDetails === null ||
+  pipelineStageControls.length !== 4 ||
   laneAlignmentStatus === null ||
   laneAlignmentControls.length !== 3 ||
-  smoothingOptionControls.length !== 2
+  smoothingOptionControls.length !== 1
 ) {
   throw new Error("The route viewer page is missing required elements.");
 }
@@ -222,11 +247,41 @@ const renderAppView = (model: AppModel, message?: AppMessage): void => {
   smoothingOptionControls.forEach(({ input, option }) => {
     input.checked = view.trackSmoothingOptions[option];
   });
+  cleanupRemovalSlider.value = String(view.cleanupRemovalPercent);
+  cleanupRemovalSlider.disabled = view.trackSmoothingDisabled;
+  cleanupRemovalValue.value = `${view.cleanupRemovalPercent}%`;
+  cleanupRemovalValue.textContent = `${view.cleanupRemovalPercent}%`;
+  passageToleranceSlider.value = String(view.passageMatchToleranceMeters);
+  passageToleranceSlider.disabled = view.trackSmoothingDisabled;
+  passageToleranceValue.value = `${view.passageMatchToleranceMeters} m`;
+  passageToleranceValue.textContent = `${view.passageMatchToleranceMeters} m`;
+  spiralToleranceSlider.value = String(view.spiralFitToleranceMeters);
+  spiralToleranceSlider.disabled = view.trackSmoothingDisabled;
+  const spiralToleranceLabel = view.spiralFitToleranceMeters < 1
+    ? `${Math.round(view.spiralFitToleranceMeters * 100)} cm`
+    : `${view.spiralFitToleranceMeters.toFixed(2)} m`;
+  spiralToleranceValue.value = spiralToleranceLabel;
+  spiralToleranceValue.textContent = spiralToleranceLabel;
+  routeElevationSourceControl.value = view.elevationSource;
+  routeElevationSourceControl.disabled = view.trackSmoothingDisabled;
   laneAlignmentControls.forEach((input) => {
     input.checked = view.laneAlignment === input.value;
     input.disabled = view.laneAlignmentDisabled;
   });
   laneAlignmentStatus.textContent = view.laneAlignmentDescription;
+  pipelineStageSpecificControls.forEach((control) => {
+    const stages = control.dataset.pipelineStageControl?.split(" ") ?? [];
+    control.hidden = !stages.includes(view.selectedPipelineStageId);
+  });
+  view.pipelineStages.forEach((stage) => {
+    const control = pipelineStageControls.find((button) => button.dataset.pipelineStage === stage.id);
+    if (control === undefined) return;
+    control.disabled = stage.disabled;
+    control.setAttribute("aria-selected", String(stage.selected));
+    control.tabIndex = stage.selected ? 0 : -1;
+  });
+  pipelineStageSummary.textContent = view.pipelineStageSummary;
+  pipelineStageDetails.setAttribute("aria-labelledby", `pipeline-stage-${view.selectedPipelineStageId}`);
   renderReversalSummary(
     reversalSummary,
     reversalCount,
@@ -675,8 +730,7 @@ const initializeViewer = async (): Promise<void> => {
       const refreshSmoothingWhenReady = (): void => {
         const options = model().trackSmoothingOptions;
         if (!roadSmoothingDataReady) return;
-        const needsElevationFallback = track.points.some((point) => point.elevationMeters === null);
-        if ((options.useDemElevations || needsElevationFallback) && !demSmoothingDataReady) {
+        if (options.elevationSource !== "gpx" && !demSmoothingDataReady) {
           loadFullRouteDem();
           return;
         }
@@ -963,8 +1017,7 @@ const initializeViewer = async (): Promise<void> => {
             ) return;
             try {
               if (activeGeometry === null) throw new Error("The route geometry is not ready yet.");
-              if ((effect.options.useDemElevations || effect.track.points.some((point) => point.elevationMeters === null)) &&
-                !demSmoothingDataReady) {
+              if (effect.options.elevationSource !== "gpx" && !demSmoothingDataReady) {
                 loadFullRouteDem();
                 return;
               }
@@ -973,7 +1026,9 @@ const initializeViewer = async (): Promise<void> => {
                 projection: activeGeometry.projection,
                 roads: activeTerrainFeatures.roads,
                 drivingSide: activeTerrainFeatures.drivingSide,
-                ...(bestTerrainDem === null ? {} : { elevationAt: bestTerrainDem.elevationAt }),
+                ...(bestTerrainDem === null || effect.options.elevationSource === "gpx"
+                  ? {}
+                  : { elevationAt: getTerrainElevationSamplerForSource(bestTerrainDem, effect.options.elevationSource) }),
               });
               send({
                 type: "TrackSmoothingComputed",
@@ -981,6 +1036,7 @@ const initializeViewer = async (): Promise<void> => {
                 sourceTrack: effect.track,
                 options: effect.options,
                 track: proposal.track,
+                stages: proposal.stages,
                 reversalAnalysisAvailable: proposal.reversalAnalysisAvailable,
                 reversalDistancesMeters: proposal.reversalDistancesMeters,
               });
@@ -1034,6 +1090,43 @@ const initializeViewer = async (): Promise<void> => {
             });
           }
           break;
+        case "RenderPipelineStagePreview": {
+          const currentModel = model();
+          const stage = currentModel.proposalStages.find(({ id }) => id === effect.stageId);
+          const expectedTrack = effect.stageId === "output"
+            ? currentModel.previewTrack
+            : stage?.track;
+          if (
+            currentModel.trackRequestId !== effect.requestId ||
+            currentModel.previewRequestId !== effect.previewRequestId ||
+            currentModel.track !== effect.sourceTrack ||
+            currentModel.selectedPipelineStageId !== effect.stageId ||
+            JSON.stringify(currentModel.trackSmoothingOptions) !== JSON.stringify(effect.options) ||
+            stage === undefined || expectedTrack !== effect.track
+          ) break;
+          try {
+            renderTrackPreview(effect.track, currentModel.processedTrack ?? effect.sourceTrack);
+            if (currentModel.previewTrack !== null) {
+              send({
+                type: "TrackPreviewRendered",
+                requestId: effect.requestId,
+                previewRequestId: effect.previewRequestId,
+                sourceTrack: effect.sourceTrack,
+                options: effect.options,
+                track: currentModel.previewTrack,
+              });
+            }
+          } catch (error) {
+            send({
+              type: "TrackSmoothingFailed",
+              requestId: effect.requestId,
+              sourceTrack: effect.sourceTrack,
+              options: effect.options,
+              message: error instanceof Error ? error.message : "Unable to render the selected processing stage.",
+            });
+          }
+          break;
+        }
         case "RenderSmoothedTrack":
           if (
             model().trackRequestId !== effect.requestId ||
@@ -1154,11 +1247,50 @@ const initializeViewer = async (): Promise<void> => {
         enabled: input.checked,
       }));
     });
+    const parameterControls: readonly Readonly<{ input: HTMLInputElement; parameter: TrackSmoothingParameter }>[] = [
+      Object.freeze({ input: cleanupRemovalSlider, parameter: "cleanupRemovalPercent" }),
+      Object.freeze({ input: passageToleranceSlider, parameter: "passageMatchToleranceMeters" }),
+      Object.freeze({ input: spiralToleranceSlider, parameter: "spiralFitToleranceMeters" }),
+    ];
+    parameterControls.forEach(({ input, parameter }) => {
+      input.addEventListener("input", () => dispatch({
+        type: "TrackSmoothingParameterChanged",
+        parameter,
+        value: Number(input.value),
+      }));
+    });
+    routeElevationSourceControl.addEventListener("change", () => dispatch({
+      type: "TrackElevationSourceChanged",
+      source: routeElevationSourceControl.value as TrackElevationSource,
+    }));
     laneAlignmentControls.forEach((input) => {
       input.addEventListener("change", () => {
         if (input.checked) {
           dispatch({ type: "TrackLaneAlignmentChanged", alignment: input.value as LaneAlignment });
         }
+      });
+    });
+    pipelineStageControls.forEach((control, index) => {
+      control.addEventListener("click", () => dispatch({
+        type: "PipelineStageSelected",
+        stageId: control.dataset.pipelineStage as TrackProposalStageId,
+      }));
+      control.addEventListener("keydown", (event: KeyboardEvent) => {
+        const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown"
+          ? (index + 1) % pipelineStageControls.length
+          : event.key === "ArrowLeft" || event.key === "ArrowUp"
+            ? (index + pipelineStageControls.length - 1) % pipelineStageControls.length
+            : event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? pipelineStageControls.length - 1
+                : null;
+        if (nextIndex === null) return;
+        event.preventDefault();
+        const nextControl = pipelineStageControls[nextIndex];
+        if (nextControl.disabled) return;
+        nextControl.focus();
+        dispatch({ type: "PipelineStageSelected", stageId: nextControl.dataset.pipelineStage as TrackProposalStageId });
       });
     });
     correctionStrengthSlider.addEventListener("input", () => dispatch({

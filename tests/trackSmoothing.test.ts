@@ -47,6 +47,36 @@ const makeRoad = (
 };
 
 describe("track smoothing", () => {
+  it("returns immutable named outputs for each inspectable proposal stage", () => {
+    const track = createTrack(makePoints([[0, 0], [10, 0], [20, 5], [30, 10]]));
+    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
+      projection: createTrackMeshData(track.points).projection,
+    });
+
+    expect(proposal.stages.map(({ id }) => id)).toEqual([
+      "preparation", "passages", "spirals", "output",
+    ]);
+    expect(proposal.stages[0].track.points.length).toBeLessThanOrEqual(track.points.length);
+    expect(proposal.stages[2].track.points.length).toBeGreaterThan(0);
+    expect(proposal.stages[3].track).toBe(proposal.track);
+    expect(proposal.stages[3].summary).toContain("elevation spline");
+    expect(Object.isFrozen(proposal.stages)).toBe(true);
+    expect(proposal.stages.every(({ track: stageTrack }) => Object.isFrozen(stageTrack.points))).toBe(true);
+  });
+
+  it("keeps missing elevations unknown in every stage when no DEM sample is available", () => {
+    const points = makePoints([[0, 0], [10, 0], [20, 5], [30, 10]])
+      .map((point) => Object.freeze({ ...point, elevationMeters: null }));
+    const track = createTrack(points);
+    const proposal = createTrackProposal(track, defaultTrackSmoothingOptions, {
+      projection: createTrackMeshData(track.points).projection,
+    });
+
+    expect(proposal.stages.every(({ track: stageTrack }) =>
+      stageTrack.points.every((point) => point.elevationMeters === null),
+    )).toBe(true);
+  });
+
   it("removes a mapped-road backtrack only after progress resumes past its starting point", () => {
     const points = makePoints([[0, 0], [10, 0], [9, 0], [20, 0], [30, 0]]);
     const geometry = createTrackMeshData(points);
@@ -105,7 +135,7 @@ describe("track smoothing", () => {
   });
 
 
-  it("caps one-pass pruning at five-metre density and skips adjacent points", () => {
+  it("caps one-pass pruning at twenty percent and skips adjacent points", () => {
     const points = Array.from({ length: 101 }, (_point, index) => Object.freeze({
       latitude: 0,
       longitude: index / 111_320,
@@ -115,7 +145,7 @@ describe("track smoothing", () => {
     const pruned = removeSmallestAreaPoints(points);
     const distance = getTrackSegmentDistanceMeters(points[0], points.at(-1)!);
 
-    expect(pruned).toHaveLength(51);
+    expect(pruned).toHaveLength(81);
     expect(getTrackSegmentDistanceMeters(pruned[0], pruned.at(-1)!) / (pruned.length - 1)).toBeLessThanOrEqual(5);
     expect(distance).toBeCloseTo(99.9, 0);
     expect(pruned[0]).toBe(points[0]);
@@ -124,7 +154,7 @@ describe("track smoothing", () => {
     expect(removedIndices.every((index, position) => position === 0 || index - removedIndices[position - 1] > 1)).toBe(true);
   });
 
-  it("reaches the five-metre average when the non-adjacent removal cap allows it", () => {
+  it("respects both the removal percentage and five-metre density target", () => {
     const points = Array.from({ length: 31 }, (_point, index) => Object.freeze({
       latitude: 0,
       longitude: (index * 100 / 30) / 111_320,
@@ -133,8 +163,21 @@ describe("track smoothing", () => {
 
     const pruned = removeSmallestAreaPoints(points);
 
-    expect(pruned).toHaveLength(21);
+    expect(pruned).toHaveLength(25);
     expect(getTrackSegmentDistanceMeters(pruned[0], pruned.at(-1)!) / (pruned.length - 1)).toBeLessThanOrEqual(5);
+  });
+
+  it("uses the configured cleanup percentage as a one-pass removal ceiling", () => {
+    const points = Array.from({ length: 101 }, (_point, index) => Object.freeze({
+      latitude: 0,
+      longitude: index / 111_320,
+      elevationMeters: 10,
+    }));
+
+    expect(removeSmallestAreaPoints(points, 0)).toHaveLength(101);
+    expect(removeSmallestAreaPoints(points, 5)).toHaveLength(96);
+    expect(removeSmallestAreaPoints(points, 20)).toHaveLength(81);
+    expect(removeSmallestAreaPoints(points, 25)).toHaveLength(81);
   });
 
   it("reports mapped-road reversal locations by distance along the original route", () => {
@@ -156,7 +199,7 @@ describe("track smoothing", () => {
     const geometry = createTrackMeshData(track.points);
     const road = makeRoad([[0, 0], [20, 0]], geometry.projection);
     const sampledLongitudes: number[] = [];
-    const options = Object.freeze({ ...defaultTrackSmoothingOptions, useDemElevations: true });
+    const options = Object.freeze({ ...defaultTrackSmoothingOptions, elevationSource: "lidar" as const });
 
     const proposal = createTrackProposal(track, options, {
       projection: geometry.projection,
@@ -257,7 +300,7 @@ describe("track smoothing", () => {
     expect(fitted.points.length).toBeGreaterThan(track.points.length);
     expect(fitted.points[0]).toEqual(track.points[0]);
     expect(fitted.points.at(-1)).toEqual(track.points.at(-1));
-    const adjusted = smoothTrack(track, Object.freeze({ ...defaultTrackSmoothingOptions, useDemElevations: true }), {
+    const adjusted = smoothTrack(track, Object.freeze({ ...defaultTrackSmoothingOptions, elevationSource: "terrarium" as const }), {
       projection,
       elevationAt: () => 55,
     });

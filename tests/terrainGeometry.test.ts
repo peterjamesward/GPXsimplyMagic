@@ -3,6 +3,7 @@ import { createTrackMeshData } from "../src/trackGeometry";
 import {
   decodeTerrariumElevation,
   getTerrainDemZoom,
+  getTerrainElevationSamplerForSource,
   getTerrainElevationSourceLabel,
   getTerrainTileCoverage,
   retainBestTerrainElevation,
@@ -92,6 +93,22 @@ describe("terrain geometry", () => {
     expect(terrain.elevationAt(-1, 0)).toBe(1200);
     expect(getTerrainElevationSourceLabel(terrain)).toBe("LiDAR · Terrarium fallback");
     expect(getTerrainElevationSourceLabel(terrarium)).toBe("Terrarium");
+  });
+
+  it("samples only the user-selected route elevation source", () => {
+    const terrain = retainBestTerrainElevation(
+      Object.freeze({ source: "terrarium" as const, zoom: 15, elevationAt: () => 1200 }),
+      Object.freeze({ source: "open-lidar-data" as const, zoom: 10, elevationAt: (latitude: number) => latitude > 0 ? 1250 : null }),
+    );
+
+    expect(getTerrainElevationSamplerForSource(terrain, "lidar")(1, 0)).toBe(1250);
+    expect(getTerrainElevationSamplerForSource(terrain, "terrarium")(1, 0)).toBe(1200);
+    expect(getTerrainElevationSamplerForSource(terrain, "lidar")(-1, 0)).toBeNull();
+    expect(getTerrainElevationSamplerForSource(terrain, "terrarium")(-1, 0)).toBe(1200);
+
+    const usgsOnly = Object.freeze({ source: "usgs-3dep" as const, zoom: 10, elevationAt: () => 1300 });
+    expect(getTerrainElevationSamplerForSource(usgsOnly, "lidar")(1, 0)).toBeNull();
+    expect(getTerrainElevationSamplerForSource(usgsOnly, "terrarium")(1, 0)).toBeNull();
   });
 
   it("uses open catalog LiDAR before Terrarium and identifies its dataset region", () => {

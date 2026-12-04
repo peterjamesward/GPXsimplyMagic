@@ -16,6 +16,7 @@ type TileCoordinate = Readonly<{ x: number; y: number }>;
 type TileData = Readonly<{ coordinate: TileCoordinate; pixels: Uint8ClampedArray }>;
 export type TileCoverage = Readonly<{ zoom: number; minX: number; maxX: number; minY: number; maxY: number }>;
 export type TerrainElevationSource = "lidar" | "open-lidar-data" | "usgs-3dep" | "terrarium";
+export type RouteElevationSamplerSource = "lidar" | "terrarium";
 type TerrainElevationLayer = Readonly<{
   zoom: number;
   source?: TerrainElevationSource;
@@ -78,6 +79,25 @@ export const retainBestTerrainElevation = (
 export const getTerrainElevationSources = (terrain: TerrainDemData): readonly TerrainElevationSource[] => {
   const layers = terrain.layers ?? [terrain];
   return Object.freeze(Array.from(new Set(layers.map((layer) => layer.source ?? "terrarium"))));
+};
+
+export const getTerrainElevationSamplerForSource = (
+  terrain: TerrainDemData,
+  source: RouteElevationSamplerSource,
+): TerrainElevationSampler => {
+  const layers = terrain.layers ?? [terrain];
+  const isLidar = (layer: TerrainElevationLayer): boolean =>
+    layer.source === "lidar" || layer.source === "open-lidar-data";
+  const matchingLayers = layers.filter((layer) => source === "terrarium"
+    ? layer.source === "terrarium" || layer.source === undefined
+    : isLidar(layer));
+  return (latitude, longitude) => {
+    for (const layer of matchingLayers) {
+      const elevation = layer.elevationAt(latitude, longitude);
+      if (elevation !== null && Number.isFinite(elevation)) return elevation;
+    }
+    return null;
+  };
 };
 
 export const getTerrainElevationSourceLabel = (terrain: TerrainDemData): string => {

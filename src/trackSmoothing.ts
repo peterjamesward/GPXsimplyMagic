@@ -7,17 +7,29 @@ import { closeLoopRoute, isLoopRoute } from "./trackLoopClosure";
 import { fromLocalPoint, routeDistances, toLocalPoint, type LocalPoint } from "./trackSmoothingCoordinates";
 import { createQuadraticElevationBSpline } from "./elevationSpline";
 import {
-  fitTrackWithStraightsAndSpirals,
+  defaultPassageMatchToleranceMeters,
+  defaultSpiralFitToleranceMeters,
+  fitTrackWithStraightsAndSpiralsWithCorrespondence,
+  maximumPassageMatchToleranceMeters,
+  maximumSpiralFitToleranceMeters,
+  maximumCurveApproximationErrorMeters,
+  minimumPassageMatchToleranceMeters,
+  minimumSpiralFitToleranceMeters,
   type RoadSpatialIndex,
 } from "./trackSpiralFit";
 
 export type LaneAlignment = "left" | "centre" | "right";
 export type LaneAlignmentPreference = LaneAlignment | "country";
-export type TrackSmoothingOption = "alignToRoads" | "useDemElevations";
+export type TrackSmoothingOption = "alignToRoads";
+export type TrackElevationSource = "gpx" | "lidar" | "terrarium";
+export type TrackSmoothingParameter = "cleanupRemovalPercent" | "passageMatchToleranceMeters" | "spiralFitToleranceMeters";
 export type TrackSmoothingOptions = Readonly<{
   alignToRoads: boolean;
-  useDemElevations: boolean;
   laneAlignment: LaneAlignmentPreference;
+  cleanupRemovalPercent: number;
+  passageMatchToleranceMeters: number;
+  spiralFitToleranceMeters: number;
+  elevationSource: TrackElevationSource;
 }>;
 export type TrackSmoothingContext = Readonly<{
   projection: TrackProjection;
@@ -25,8 +37,16 @@ export type TrackSmoothingContext = Readonly<{
   drivingSide?: RoadDrivingSide | null;
   elevationAt?: (latitude: number, longitude: number) => number | null;
 }>;
+export type TrackProposalStageId = "preparation" | "passages" | "spirals" | "output";
+export type TrackProposalStage = Readonly<{
+  id: TrackProposalStageId;
+  label: string;
+  track: Track;
+  summary: string;
+}>;
 export type TrackSmoothingResult = Readonly<{
   track: Track;
+  stages: readonly TrackProposalStage[];
   reversalAnalysisAvailable: boolean;
   reversalDistancesMeters: readonly number[];
 }>;
@@ -63,11 +83,28 @@ type RoadTraversal = Readonly<{
 
 export const defaultTrackSmoothingOptions: TrackSmoothingOptions = Object.freeze({
   alignToRoads: false,
-  useDemElevations: false,
   laneAlignment: "country",
+  cleanupRemovalPercent: 5,
+  passageMatchToleranceMeters: defaultPassageMatchToleranceMeters,
+  spiralFitToleranceMeters: defaultSpiralFitToleranceMeters,
+  elevationSource: "gpx",
 });
 
 export const maximumAveragePointSpacingMeters = 5;
+export const maximumTrackPointRemovalPercent = 20;
+export const trackSmoothingParameterBounds = Object.freeze({
+  cleanupRemovalPercent: Object.freeze({ min: 0, max: maximumTrackPointRemovalPercent, decimalPlaces: 0 }),
+  passageMatchToleranceMeters: Object.freeze({
+    min: minimumPassageMatchToleranceMeters,
+    max: maximumPassageMatchToleranceMeters,
+    decimalPlaces: 1,
+  }),
+  spiralFitToleranceMeters: Object.freeze({
+    min: minimumSpiralFitToleranceMeters,
+    max: maximumSpiralFitToleranceMeters,
+    decimalPlaces: 2,
+  }),
+});
 const roadSnapDistanceMeters = 5;
 const roadLeafSize = 12;
 const maximumDemInterpolationGapMeters = 100;
@@ -89,7 +126,10 @@ const triangleArea3d = (previous: LocalPoint, current: LocalPoint, next: LocalPo
   return Math.hypot(crossX, crossY, crossZ) / 2;
 };
 
-export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonly TrackPoint[] => {
+export const removeSmallestAreaPoints = (
+  points: readonly TrackPoint[],
+  requestedRemovalPercent = maximumTrackPointRemovalPercent,
+): readonly TrackPoint[] => {
   if (points.length < 3) return points;
 
   const totalDistanceMeters = points.slice(1).reduce(
@@ -108,7 +148,13 @@ export const removeSmallestAreaPoints = (points: readonly TrackPoint[]): readonl
     z: (point.latitude - centerLatitude) * metersPerDegreeLatitude,
     elevationMeters: point.elevationMeters ?? 0,
   }));
-  const maximumRemovals = points.length - targetPointCount;
+  const removalPercent = Number.isFinite(requestedRemovalPercent)
+    ? Math.max(0, Math.min(maximumTrackPointRemovalPercent, requestedRemovalPercent))
+    : 0;
+  const maximumRemovals = Math.min(
+    points.length - targetPointCount,
+    Math.floor(points.length * removalPercent / 100),
+  );
   const candidates = points.slice(1, -1)
     .map((_point, index) => index + 1)
     .map((index) => Object.freeze({
@@ -656,35 +702,66 @@ export const createTrackProposal = (
   const laneAlignment = options.laneAlignment === "country"
     ? context.drivingSide ?? null
     : options.laneAlignment;
+  const passageMatchToleranceMeters = Number.isFinite(options.passageMatchToleranceMeters)
+    ? Math.max(minimumPassageMatchToleranceMeters, Math.min(maximumPassageMatchToleranceMeters, options.passageMatchToleranceMeters))
+    : defaultPassageMatchToleranceMeters;
+  const spiralFitToleranceMeters = Number.isFinite(options.spiralFitToleranceMeters)
+    ? Math.max(minimumSpiralFitToleranceMeters, Math.min(maximumSpiralFitToleranceMeters, options.spiralFitToleranceMeters))
+    : defaultSpiralFitToleranceMeters;
   const roadIndex = roads.length === 0 ? null : createRoadAnalysisIndex(roads, context.projection);
-  const resolvedInput = resolveMissingTrackElevations(track.points, context.elevationAt);
+  const elevationAt = options.elevationSource === "gpx" ? undefined : context.elevationAt;
+  const resolvedInput = resolveMissingTrackElevations(track.points, elevationAt);
+  const hasInputElevationGuidance = resolvedInput.some((point) => point.elevationMeters !== null);
   const anomalyAnalysis = analyzeAnomalies(resolvedInput, roadIndex, context.projection);
-  let points: readonly TrackPoint[] = anomalyAnalysis.retainedIndices.map((index) => resolvedInput[index]);
-  points = removeSmallestAreaPoints(points);
+  const afterReversalRemoval = Object.freeze(anomalyAnalysis.retainedIndices.map((index) => resolvedInput[index]));
+  const preparedPoints = removeSmallestAreaPoints(afterReversalRemoval, options.cleanupRemovalPercent);
+  const removedReversalPoints = resolvedInput.length - afterReversalRemoval.length;
+  const removedByPruning = afterReversalRemoval.length - preparedPoints.length;
+  const makeTrack = (points: readonly TrackPoint[]): Track => Object.freeze({
+    name: track.name,
+    points: Object.freeze([...points]),
+  });
+  const preparedTrack = makeTrack(preparedPoints);
+  let fitInput = preparedPoints;
   if (options.alignToRoads && roadIndex !== null) {
-    points = snapPointsToRoads(points, context.projection, roadIndex.findNearest);
+    fitInput = snapPointsToRoads(fitInput, context.projection, roadIndex.findNearest);
   }
-  const shouldCloseLoop = isLoopRoute(points, context.projection);
-  const baselineReversalCount = analyzeAnomalies(points, roadIndex, context.projection).reversalDistancesMeters.length;
-  const fittedPoints = fitTrackWithStraightsAndSpirals(
-    points,
+  const shouldCloseLoop = isLoopRoute(fitInput, context.projection);
+  const baselineReversalCount = analyzeAnomalies(fitInput, roadIndex, context.projection).reversalDistancesMeters.length;
+  const findRoad = options.alignToRoads ? roadIndex?.findNearest : undefined;
+  const fitted = fitTrackWithStraightsAndSpiralsWithCorrespondence(
+    fitInput,
     context.projection,
-    options.alignToRoads ? roadIndex?.findNearest : undefined,
+    findRoad,
     laneAlignment,
+    true,
+    passageMatchToleranceMeters,
+    spiralFitToleranceMeters,
   );
-  points = analyzeAnomalies(fittedPoints, roadIndex, context.projection).reversalDistancesMeters.length > baselineReversalCount
-    ? fitTrackWithStraightsAndSpirals(
-      points,
+  const fitCreatesReversal = analyzeAnomalies(fitted.points, roadIndex, context.projection)
+    .reversalDistancesMeters.length > baselineReversalCount;
+  const spiralFit = fitCreatesReversal
+    ? fitTrackWithStraightsAndSpiralsWithCorrespondence(
+      fitInput,
       context.projection,
-      options.alignToRoads ? roadIndex?.findNearest : undefined,
+      findRoad,
       laneAlignment,
       false,
+      passageMatchToleranceMeters,
+      spiralFitToleranceMeters,
     )
-    : fittedPoints;
-  if (options.useDemElevations && context.elevationAt !== undefined) {
-    points = applyDemElevations(points, context.elevationAt);
+    : fitted;
+  const preserveUnknownElevations = (points: readonly TrackPoint[]): readonly TrackPoint[] =>
+    hasInputElevationGuidance
+      ? points
+      : Object.freeze(points.map((point) => Object.freeze({ ...point, elevationMeters: null })));
+  const passageTrack = makeTrack(preserveUnknownElevations(spiralFit.guidancePoints));
+  const spiralTrack = makeTrack(preserveUnknownElevations(spiralFit.points));
+  let points: readonly TrackPoint[] = preserveUnknownElevations(spiralFit.points);
+  if (options.elevationSource !== "gpx" && elevationAt !== undefined) {
+    points = applyDemElevations(points, elevationAt);
   }
-  points = resolveMissingTrackElevations(points, context.elevationAt);
+  points = resolveMissingTrackElevations(points, elevationAt);
   const hasElevationData = points.some((point) => point.elevationMeters !== null);
   points = smoothRouteElevations(points);
   points = closeLoopRoute(points, context.projection, shouldCloseLoop);
@@ -692,8 +769,44 @@ export const createTrackProposal = (
   if (!hasElevationData) {
     points = Object.freeze(points.map((point) => Object.freeze({ ...point, elevationMeters: null })));
   }
+  const outputTrack = makeTrack(points);
+  const stablePassageSummary = spiralFit.sharedPassageSectionCount === 0
+    ? "No sustained, direction-consistent shared GPX passages were found."
+    : `Found ${spiralFit.sharedPassageSectionCount} sustained shared passage section(s) across ${spiralFit.sharedPassageSampleCount} fit samples.`;
+  const roadGuideSummary = spiralFit.roadGuidedSampleCount === 0
+    ? "No mapped-road corridor samples influenced the fit."
+    : `${spiralFit.roadGuidedSampleCount} fit samples used mapped-road corridor guidance.`;
+  const stages: readonly TrackProposalStage[] = Object.freeze([
+    Object.freeze({
+      id: "preparation",
+      label: "Input cleanup",
+      track: preparedTrack,
+      summary: `Removed ${removedReversalPoints} point(s) across ${anomalyAnalysis.reversalDistancesMeters.length} mapped-road reversal location(s), then pruned ${removedByPruning} low-area point(s) (up to ${options.cleanupRemovalPercent}%); ${preparedPoints.length} points remain.`,
+    }),
+    Object.freeze({
+      id: "passages",
+      label: "Passage guides",
+      track: passageTrack,
+      summary: `${stablePassageSummary} ${roadGuideSummary} Match tolerance: ${passageMatchToleranceMeters} m horizontally and vertically. Lane target: ${laneAlignment ?? "recorded position (traffic side unknown)"}.`,
+    }),
+    Object.freeze({
+      id: "spirals",
+      label: "Euler fit + sampling",
+      track: spiralTrack,
+      summary: `Fitted and adaptively sampled ${spiralTrack.points.length} points with a ${spiralFitToleranceMeters} m guide-deviation limit; curve-to-chord sampling error remains at most ${(maximumCurveApproximationErrorMeters * 1000).toFixed(0)} mm.`,
+    }),
+    Object.freeze({
+      id: "output",
+      label: "Elevation + output",
+      track: outputTrack,
+      summary: `${options.elevationSource === "gpx"
+        ? "GPX elevations retained as the source"
+        : `${options.elevationSource === "lidar" ? "LiDAR-only" : "Terrarium-only"} elevations applied where available; uncovered points retain GPX values or remain unknown`}; elevation spline, loop closure, and repeated-road height reconciliation completed. ${outputTrack.points.length} output points.`,
+    }),
+  ]);
   return Object.freeze({
-    track: Object.freeze({ name: track.name, points }),
+    track: outputTrack,
+    stages,
     reversalAnalysisAvailable: roads.length > 0,
     reversalDistancesMeters: anomalyAnalysis.reversalDistancesMeters,
   });

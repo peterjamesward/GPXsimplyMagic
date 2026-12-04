@@ -758,6 +758,51 @@ describe("straight and spiral fitting", () => {
     );
   });
 
+  it("uses the configured horizontal and vertical tolerance for repeated-passage matching", () => {
+    const coordinates = [[-20, 0], [20, 0], [30, 0], [30, 5], [20, 5], [-20, 5]] as const;
+    const points = Object.freeze(coordinates.map(([east, north]) => Object.freeze({
+      latitude: north / metersPerDegree,
+      longitude: east / metersPerDegree,
+      elevationMeters: 0,
+    })));
+    const projection = createTrackMeshData(points).projection;
+    const narrow = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection, undefined, "left", true, 4);
+    const wide = fitTrackWithStraightsAndSpiralsWithCorrespondence(points, projection, undefined, "left", true, 6);
+
+    expect(narrow.sharedPassageSectionCount).toBe(0);
+    expect(wide.sharedPassageSectionCount).toBeGreaterThan(0);
+  });
+
+  it("keeps Euler-fit displacement inside its selected guide-deviation tolerance", () => {
+    const points = makePoints([
+      [-30, 0], [-20, 0], [-10, 4], [0, 10], [10, 14], [20, 14], [30, 10],
+    ]);
+    const projection = createTrackMeshData(points).projection;
+    const toleranceMeters = 0.1;
+    const fit = fitTrackWithStraightsAndSpiralsWithCorrespondence(
+      points,
+      projection,
+      undefined,
+      null,
+      false,
+      4,
+      toleranceMeters,
+    );
+    const longitudes = getContinuousLongitudes(fit.points);
+    const guideLongitudes = getContinuousLongitudes(fit.guidancePoints);
+    const deviations = fit.points.map((point, index) => {
+      const x = (longitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree;
+      const z = (point.latitude - projection.centerLatitude) * metersPerDegree;
+      const guide = fit.guidancePoints[index];
+      const guideX = (guideLongitudes[index] - projection.centerLongitude) * projection.longitudeScale * metersPerDegree;
+      const guideZ = (guide.latitude - projection.centerLatitude) * metersPerDegree;
+      return Math.hypot(x - guideX, z - guideZ);
+    });
+
+    expect(Math.max(...deviations)).toBeLessThanOrEqual(toleranceMeters + 1e-6);
+    expect(Math.max(...deviations)).toBeGreaterThan(0);
+  });
+
   it("aligns same-direction repeated passages into the same traffic-side lane", () => {
     const coordinates = [
       [-20, 0], [20, 0], [30, 0], [30, 10], [-20, 10], [-20, 3], [20, 3],

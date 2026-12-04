@@ -1,6 +1,6 @@
 import { getRidePlaybackPresentation } from "./ridePlayback";
 import type { AppModel, ViewMode } from "./app";
-import type { LaneAlignment, TrackSmoothingOptions } from "./trackSmoothing";
+import type { LaneAlignment, TrackProposalStageId, TrackSmoothingOptions } from "./trackSmoothing";
 
 export type AppView = Readonly<{
   activeView: ViewMode;
@@ -19,9 +19,16 @@ export type AppView = Readonly<{
   reversalAnalysisAvailable: boolean | null;
   reversalDistancesMeters: readonly number[];
   trackSmoothingOptions: TrackSmoothingOptions;
+  cleanupRemovalPercent: number;
+  passageMatchToleranceMeters: number;
+  spiralFitToleranceMeters: number;
+  elevationSource: TrackSmoothingOptions["elevationSource"];
   laneAlignment: LaneAlignment | null;
   laneAlignmentDescription: string;
   laneAlignmentDisabled: boolean;
+  selectedPipelineStageId: TrackProposalStageId;
+  pipelineStages: readonly Readonly<{ id: TrackProposalStageId; selected: boolean; disabled: boolean }>[];
+  pipelineStageSummary: string;
   trackSmoothingError: string | null;
   trackSmoothingDisabled: boolean;
   trackSmoothingPending: boolean;
@@ -49,6 +56,7 @@ export type AppView = Readonly<{
 }>;
 
 const views: readonly ViewMode[] = ["route", "map", "ride"];
+const pipelineStageIds: readonly TrackProposalStageId[] = ["preparation", "passages", "spirals", "output"];
 
 export const viewApp = (model: AppModel): AppView => {
   const playback = getRidePlaybackPresentation(
@@ -58,6 +66,7 @@ export const viewApp = (model: AppModel): AppView => {
   );
   const distance = model.playback.distanceMeters;
   const isRouteLoaded = model.track !== null;
+  const selectedPipelineStage = model.proposalStages.find(({ id }) => id === model.selectedPipelineStageId);
   const isSelectedStrengthApplied = model.proposedTrackApplied &&
     model.appliedCorrectionStrengthPercent === model.correctionStrengthPercent;
   const shouldRevert = model.proposedTrackApplied &&
@@ -86,10 +95,14 @@ export const viewApp = (model: AppModel): AppView => {
     terrainVisible: model.terrainVisible,
     roadSurfaceWhite: model.roadSurfaceWhite,
     controlsPanelOpen: model.controlsPanelOpen,
-    reversalSummaryHidden: !isRouteLoaded,
+    reversalSummaryHidden: !isRouteLoaded || model.selectedPipelineStageId !== "preparation",
     reversalAnalysisAvailable: model.reversalAnalysisAvailable,
     reversalDistancesMeters: model.reversalDistancesMeters,
     trackSmoothingOptions: model.trackSmoothingOptions,
+    cleanupRemovalPercent: model.trackSmoothingOptions.cleanupRemovalPercent,
+    passageMatchToleranceMeters: model.trackSmoothingOptions.passageMatchToleranceMeters,
+    spiralFitToleranceMeters: model.trackSmoothingOptions.spiralFitToleranceMeters,
+    elevationSource: model.trackSmoothingOptions.elevationSource,
     laneAlignment: model.trackSmoothingOptions.laneAlignment === "country"
       ? model.countryDrivingSide
       : model.trackSmoothingOptions.laneAlignment,
@@ -99,6 +112,13 @@ export const viewApp = (model: AppModel): AppView => {
         ? "Country driving side unavailable; retaining recorded passage positions."
         : `Country default: ${model.countryDrivingSide}-hand traffic.`,
     laneAlignmentDisabled: !isRouteLoaded,
+    selectedPipelineStageId: model.selectedPipelineStageId,
+    pipelineStages: Object.freeze(pipelineStageIds.map((id) => Object.freeze({
+      id,
+      selected: id === model.selectedPipelineStageId,
+      disabled: !model.proposalStages.some((stage) => stage.id === id) || model.isTrackSmoothingPending,
+    }))),
+    pipelineStageSummary: selectedPipelineStage?.summary ?? "Open a GPX route to inspect its processing stages.",
     trackSmoothingError: model.trackSmoothingError,
     trackSmoothingDisabled: !isRouteLoaded,
     trackSmoothingPending: model.isTrackSmoothingPending,
